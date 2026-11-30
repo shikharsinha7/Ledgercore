@@ -1,0 +1,26 @@
+spring:
+  application:
+    name: ledgercore
+  datasource:
+    # Defaults for running the app from an IDE against `docker compose up postgres`.
+    # Compose and the tests override these (SPRING_DATASOURCE_* environment variables, Testcontainers).
+    url: jdbc:postgresql://localhost:5432/ledger
+    username: ledger_owner
+    password: ledger_owner_pw
+    hikari:
+      # Small on purpose: a duplicate request blocked on an idempotency key holds its connection while it waits,
+      # and more connections than the database can serve add queueing, not throughput.
+      maximum-pool-size: 16
+      connection-timeout: 2000
+  flyway:
+    locations: classpath:db/migration
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true

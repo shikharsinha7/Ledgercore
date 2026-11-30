@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: P1 (design doc)   Last updated: 2026-11-23
+Project: LedgerCore   Step: P2 (scaffold)   Last updated: 2026-11-23
 
 ## Checkpoint gates
 
@@ -20,8 +20,8 @@ Project: LedgerCore   Step: P1 (design doc)   Last updated: 2026-11-23
 | Step | Commit message | State |
 |---|---|---|
 | P1 | `docs: add LedgerCore design doc (schema, invariants, failure list)` | done |
-| P2 | `chore: scaffold Spring Boot 4 project with Flyway, Testcontainers and CI` | next |
-| P3 | `feat(db): add core tables with balance, currency and overdraft constraints` | |
+| P2 | `chore: scaffold Spring Boot 4 project with Flyway, Testcontainers and CI` | done |
+| P3 | `feat(db): add core tables with balance, currency and overdraft constraints` | next |
 | P4 | `feat(db): make journal append-only and enforce zero-sum transactions at commit` | |
 | P5 | `test(db): prove the schema rejects unbalanced, mutated and cross-currency entries` | |
 | P6 | `docs: add invariants and failure-mode tables` | |
@@ -34,9 +34,16 @@ Project: LedgerCore   Step: P1 (design doc)   Last updated: 2026-11-23
 
 ## This step
 
-Done:      Design doc for the Core and Then tiers.
-Next:      P2, the scaffold.
+Done:      Scaffold: Spring Boot 4.2.0 on Java 25, Maven wrapper (Maven 3.9.16), Flyway, Testcontainers with
+           postgres:16.16, Dockerfile (JDK build stage, JRE runtime, non-root user), Compose with PostgreSQL and the
+           app, CI (tests, then image build). Three smoke tests: PostgreSQL 16 reachable, Flyway pointed at
+           db/migration, /actuator/health UP.
+           Found and fixed: the JDBC driver sends the JVM's time zone to PostgreSQL, and the postgres:16 image
+           rejects legacy names like Asia/Calcutta (common on WSL). The service and the tests now run in UTC.
+Next:      P3, the V1 migration (tables and constraints).
 Blocked:   Nothing.
-Not run:   Nothing to run yet.
+Checked in the build sandbox (2026-11-23): ./mvnw verify on JDK 25 with Testcontainers (3 tests green);
+           docker build; docker compose up with /actuator/health returning UP.
+Not run yet: CI on GitHub; ./mvnw verify and docker compose up on my laptop (checkpoint after P2).
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
            crash variant, webhooks on TaskRelay). The k6 scripts stay, because the benchmark table needs them.

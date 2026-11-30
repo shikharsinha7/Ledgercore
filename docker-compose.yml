@@ -1,0 +1,40 @@
+# docker-compose.yml
+# `docker compose up --build` starts PostgreSQL 16 and the app. Kafka, Prometheus and Grafana join later as profiles.
+# Passwords here are for a local machine only.
+name: ledgercore
+
+services:
+  postgres:
+    image: postgres:16.16                 # same tag as the tests (TestcontainersConfiguration)
+    environment:
+      POSTGRES_DB: ledger
+      POSTGRES_USER: ledger_owner         # owns the schema and runs Flyway
+      POSTGRES_PASSWORD: ledger_owner_pw
+    command: >
+      postgres -c shared_buffers=256MB -c max_connections=100
+      -c deadlock_timeout=200ms -c log_lock_waits=on -c log_min_duration_statement=200
+    ports: ["5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledger_owner -d ledger"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+    cpus: 2.0
+
+  app:
+    build: .
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ledger
+      SPRING_DATASOURCE_USERNAME: ledger_owner   # becomes the restricted ledger_app role once V2__roles.sql exists (P4)
+      SPRING_DATASOURCE_PASSWORD: ledger_owner_pw
+      JAVA_TOOL_OPTIONS: "-Xmx384m"
+    ports: ["8080:8080"]
+    mem_limit: 640m
+    cpus: 2.0
+
+volumes:
+  pgdata:
