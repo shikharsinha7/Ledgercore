@@ -1,0 +1,369 @@
+# LedgerCore design
+
+This document covers the Core and Then tiers (v1.0). It was settled before implementation started (step P1 of the
+plan). When a later step changes something here, this file is updated in the same commit and the reason goes into
+`DECISIONS.md`.
+
+## 1. The problem
+
+A payments service moves money between accounts, and the total amount of money may only change when money really
+enters or leaves the system. Three ordinary events break simple implementations: a client retries a request whose
+answer it never received, two requests change the same account at the same moment, and the process dies in the
+middle of a write. Each of them can create money, destroy money or charge someone twice, and none of them shows up in
+a single-threaded happy-path test. LedgerCore is a small double-entry ledger service that stays correct under all
+three by letting PostgreSQL decide: one database transaction per request, an idempotency key claimed inside that same
+transaction, row locks taken in a fixed order, and constraints that refuse an unbalanced or overdrawn result. The
+evidence is a test suite that passes against the real implementation and fails against deliberately broken copies of
+it.
+
+## 2. Non-goals
+
+- Currency conversion. Every account has one currency; a transfer between accounts of different currencies is refused.
+- Interest, fee schedules, statements as documents, regulatory reporting.
+- Sharding, read replicas, multiple regions. `SCALING.md` says what would change.
+- A real payment network or card processing. All money movement happens inside the ledger.
+- A user interface or end-user logins. An API key identifies a tenant; Swagger UI is the only UI.
+- Account administration beyond create and read. There is no freeze or close endpoint; tests freeze accounts with SQL.
+- The Stretch tier of the plan: the hybrid optimistic-then-pessimistic strategy, the statement endpoint
+  (`GET /v1/accounts/{id}/entries`), the crash variant that kills PostgreSQL instead of the app, and running webhook
+  deliveries on TaskRelay. The k6 scripts stay in scope (week 6) because the benchmark table needs them; its numbers
+  come only from laptop runs, labelled with machine, date and configuration.
+
+## 3. Entities and tables
+
+Money is always a `BIGINT` count of minor units (paise, cents) next to a `CHAR(3)` currency code. ₹10.50 is `1050`.
+A request amount must be between 1 and 10^12 minor units: far below the `BIGINT` limit, and below 2^53, where
+JavaScript clients start to lose precision.
+
+| Entity | Table | What it holds | Rules that matter |
+|---|---|---|---|
+| Tenant | `tenants` | One customer of the API | Every table the API can reach carries `tenant_id`, and every query filters on it, so another tenant's row looks exactly like a missing one |
+| API key | `api_keys` | SHA-256 of the key, its first 8 characters for logs, `revoked_at` | The raw key is shown once and never stored |
+| Account | `accounts` | Currency, `balance_minor`, `held_minor`, `version`, `status`, `allow_negative` | `balance - held >= 0` unless `allow_negative` (a CHECK); `version` is also the entry counter (below) |
+| Hold | `holds` | An amount reserved on an account until it is captured, voided or expires | `ACTIVE` moves to exactly one of `CAPTURED`, `VOIDED`, `EXPIRED` |
+| Transaction | `transactions` | Journal header: kind, optional `hold_id` or `reverses_transaction_id` | Append-only; at least two entries; one capture per hold; one reversal per transaction |
+| Entry | `entries` | One signed line per account: amount, `account_seq`, `balance_after_minor` | Append-only; the lines of a transaction sum to zero per currency |
+| Idempotency record | `idempotency_records` | `(tenant_id, idem_key)` → request hash and stored response | Its primary key is the only source of truth for "have we seen this key" |
+| Outbox event | `outbox_events` | An event row written in the same transaction as the posting | At most one `transaction.posted` event per transaction |
+| Webhook endpoint | `webhook_endpoints` | URL and signing secret per tenant | Created through the API, never changed by it |
+| Processed event | `processed_events` | `(consumer, event_id)` | Consumer-side dedupe for at-least-once delivery |
+| Webhook delivery | `webhook_deliveries` | One row per (endpoint, event), with attempts and the next attempt time | `PENDING` → `DELIVERED`, or `DEAD` after 10 failures |
+| Reconciliation | `reconciliation_runs`, `reconciliation_exceptions` | One consistency check, and every mismatch it found | A run ends `CLEAN`, `DRIFT_FOUND` or `FAILED` |
+
+**Signs and system accounts.** A credit is a positive entry and a debit a negative one, so the entries of one
+transaction sum to zero and so does the whole journal. Money enters through a system account with
+`allow_negative = true` (`FUNDING`): a deposit is `FUNDING −x, customer +x`. Customer accounts can never go below
+zero. A system account can, and its negative balance is exactly the money that has entered the ledger through it.
+
+**Why `version` is also the entry sequence.** Every posting on an account increments `version` while the account row
+is locked, and the new entry stores that value as `account_seq`. Per account this gives 1, 2, 3, … with no gaps, a
+statement order that does not depend on timestamps, and `UNIQUE (account_id, account_seq)` as a tripwire for any
+code path that skipped the lock. Nothing else may bump `version`: reserving funds for a hold changes `held_minor`
+only, and a status change leaves `version` alone.
+
+**Why a stored balance and a journal.** The journal is the truth and the audit trail. The stored balance makes a
+read cheap. Both are written in one transaction under the row lock, and reconciliation proves they agree.
+
+**Migrations.**
+
+- `V1__core.sql`: the verified `ledger_schema.sql`. Tables and constraints arrive in P3; the journal triggers arrive
+  in P4 (append-only triggers on `entries` and `transactions`, plus two deferred constraint triggers that check at
+  commit that every transaction has at least two entries and sums to zero per currency). V1 is extended between P3
+  and P4 because nothing has applied it outside throwaway test databases yet. From P4 on, a migration that has been
+  committed is never edited; changes go into a new file.
+- `V2__roles.sql` (P4): the `ledger_app` role the service connects as. It can read and insert the journal but has no
+  `UPDATE`, `DELETE` or `TRUNCATE` on it, so the journal stays append-only even if someone drops the triggers. Its
+  password comes from a Flyway placeholder rather than being written into the file.
+
+## 4. Invariants
+
+Each one is enforced by the database where possible and checked by a test. `docs/invariants.md` (P6) gives every row
+the test class and method that checks it, and `InvariantChecker` has one method per row.
+
+| ID | Invariant | Enforced by | Tested by |
+|---|---|---|---|
+| L-INV-1 | Every transaction has at least two entries, and its entries sum to zero per currency. | Deferred constraint triggers `entries_zero_sum` and `transactions_min_lines` | Schema tests: an unbalanced or one-line transaction fails at `COMMIT` |
+| L-INV-2 | The whole journal sums to zero. A workload of transfers between customers leaves the customer total unchanged. | L-INV-1 plus relative updates | Checker: global sum is 0; the randomized suite compares totals before and after |
+| L-INV-3 | Every account's `balance_minor` equals the sum of its entries. | Balance and entries written in one transaction under the row lock | `recon_balance` is empty after every run; it is not for the naive strategy |
+| L-INV-4 | No customer account has `balance_minor - held_minor < 0`. | CHECK `accounts_no_overdraft`, plus the funds check in code | Schema test; many concurrent debits on one account |
+| L-INV-5 | One `(tenant, key)` has at most one effect, and always gets the same answer. | Primary key of `idempotency_records`, claimed first | 16 threads send one key at the same instant, 100 rounds: one posting per round |
+| L-INV-6 | A key reused with a different payload never executes. | Stored request hash, compared on every repeat | A duplicate with a changed amount gets 422 and posts nothing |
+| L-INV-7 | Entries and transactions are never changed or deleted. | Triggers, and the `ledger_app` role's privileges | `UPDATE`, `DELETE`, `TRUNCATE` fail; as `ledger_app` they fail even with the triggers switched off |
+| L-INV-8 | Per account, `account_seq` runs 1..n without gaps, `version = max(account_seq)`, and each `balance_after` is the previous one plus the amount. | `UNIQUE (account_id, account_seq)`; `version` bumped only by postings, under the lock | `recon_sequence`, `recon_version`, `recon_chain` are empty |
+| L-INV-9 | `held_minor` equals the sum of the account's `ACTIVE` holds. | Hold flows change both in one transaction | `recon_held`; the hold race test |
+| L-INV-10 | A hold reaches exactly one terminal state and is captured at most once. | `UPDATE … WHERE status = 'ACTIVE'`; `UNIQUE (hold_id)` on `transactions` | Capture, void and expiry race on one hold |
+| L-INV-11 | Every transaction has exactly one `transaction.posted` outbox event. | Insert in the same transaction; partial unique index | `recon_outbox` is empty; the `NoOutboxStrategy` mutant is caught |
+| L-INV-12 | A consumer applies each `event_id` at most once. | Primary key of `processed_events` | Every event published twice gives one delivery row per endpoint |
+| L-INV-13 | A transaction is reversed at most once, by entries that exactly negate it. | `UNIQUE (reverses_transaction_id)` | A second reversal gets a stored `409 ALREADY_REVERSED`; entries compared with the original |
+| L-INV-14 | An entry's currency is its account's currency. | Composite foreign key `(account_id, currency)` | Schema test |
+| L-INV-15 | Money is a whole number of minor units, and a request amount is between 1 and 10^12. | `BIGINT` columns; request validation | Boundary tests: 0, negative, 10^12 + 1, `Long.MAX_VALUE` |
+
+## 5. Failure list
+
+`docs/failure-modes.md` (P6) adds the test for every row, or the reason a row has none.
+
+| ID | What goes wrong | What the system does | How it is noticed |
+|---|---|---|---|
+| L-F-1 | Client retries after a success | Replays the stored response; nothing new is posted | `ledger_idempotent_replays_total` |
+| L-F-2 | Client times out and retries without knowing the outcome | A fresh run if nothing committed, a replay if it did | Same counter |
+| L-F-3 | Same key, different payload | `422 IDEMPOTENCY_KEY_REUSED` | `ledger_idempotency_mismatch_total` |
+| L-F-4 | Several copies of one request arrive at once | One runs; the others wait on the key's primary key, then replay, or get `409` after `lock_timeout` | Replay and lock-timeout counters |
+| L-F-5 | App killed before commit | PostgreSQL rolls the whole transaction back: no key, no money moved | Client retries; nothing to repair |
+| L-F-6 | App killed after commit, before it answers | Money moved; the retry is a replay | Replay counter |
+| L-F-7 | PostgreSQL killed mid-load | Each transaction is committed whole or lost whole (WAL); clients see errors and retry | Connection errors. Test is Stretch, not built |
+| L-F-8 | A→B and B→A at the same time | Ordered locks prevent the deadlock; if one happens anyway (a bug), `40P01` is retried and counted | `ledger_deadlocks_total` must stay 0 |
+| L-F-9 | Serialization failure under SERIALIZABLE | Retried with jittered backoff; `503` after the cap | `ledger_serialization_failures_total` |
+| L-F-10 | Optimistic version conflict | Retried; `503` after the cap | `ledger_optimistic_retries_total` |
+| L-F-11 | Lost update from read-modify-write in Java | Money created or destroyed. Only the test-only naive strategy does this | Reconciliation drift |
+| L-F-12 | Two debits race for one balance | One gets `INSUFFICIENT_FUNDS`; the CHECK is the backstop | `ledger_check_violation_total` must stay 0 |
+| L-F-13 | Expiry races a capture or a void | Exactly one wins | Hold state counts |
+| L-F-14 | Capture of an expired hold | `409 HOLD_EXPIRED` | Counter |
+| L-F-15 | Kafka is down | Outbox rows pile up; the publisher retries; transfers are not affected | `ledger_outbox_unpublished`, oldest-age gauge |
+| L-F-16 | Publisher dies after the Kafka ack, before marking the row | The event is sent twice; the consumer dedupes | Duplicate counter |
+| L-F-17 | Webhook endpoint down or slow | Backoff, then `DEAD` after 10 attempts; postings unaffected | Delivery status counts |
+| L-F-18 | Someone replays or forges a webhook | HMAC signature with a timestamp the receiver checks | Signature failures at the receiver |
+| L-F-19 | Reconciliation finds drift | Run ends `DRIFT_FOUND` with one exception row per finding | `ledger_reconciliation_drift_accounts > 0` |
+| L-F-20 | Blocked duplicates exhaust the connection pool | Requests wait at most `connectionTimeout` (2 s), then fail fast | Hikari pending threads |
+| L-F-21 | Huge, zero, negative or malformed amount | `400 INVALID_AMOUNT` | Counter |
+| L-F-22 | Request names another tenant's account | Behaves exactly like a missing account | — |
+| L-F-23 | App and database clocks disagree | Deadlines use the database's `clock_timestamp()` | — |
+| L-F-24 | Account frozen or closed while a request is in flight | PESSIMISTIC re-checks status after the lock; OPTIMISTIC's update guards `status = 'ACTIVE'`; SERIALIZABLE gets `40001` and the retry sees the new status. A freeze never bumps `version` | — |
+| L-F-25 | An account row stays locked longer than `lock_timeout` | `55P03` after the key claim: roll back, retry with backoff, `503 TRY_AGAIN` after the cap, nothing stored | `ledger_lock_timeout_total{stage="account"}` |
+
+## 6. API
+
+Base path `/v1`. JSON bodies with snake_case field names. Errors use `application/problem+json` (RFC 9457) with an
+extra `code` field. Amounts are integers in minor units.
+
+**Who is calling.** `Authorization: Bearer <api-key>`; the SHA-256 of the key identifies the tenant (week 5). Until
+the auth step lands, a temporary filter reads the tenant from an `X-Tenant-Id` header. Both put the tenant in the same
+request attribute, so controllers do not change when the temporary filter is deleted.
+
+**Tenants and system accounts are not created through the API.** An admin script that runs as the database owner
+creates a tenant, its API key and its `FUNDING` account (week 5). `POST /v1/accounts` therefore refuses
+`allow_negative: true`. (The plan allowed it for "admin keys", but `api_keys` has no admin flag; keeping system
+accounts out of the API is the smaller change and needs no schema change.)
+
+**Admin endpoints** (`/admin/**`) are global, not tenant-scoped, and require `Authorization: Bearer` with the admin
+token from the `LEDGER_ADMIN_TOKEN` environment variable.
+
+| Method and path | Purpose | `Idempotency-Key` | Success | Step |
+|---|---|---|---|---|
+| `POST /v1/accounts` | Create an account `{external_ref?, currency}` | optional | 201 | week 1 |
+| `GET /v1/accounts/{id}` | `{id, currency, balance_minor, held_minor, available_minor, version, status}` | – | 200 | week 1 |
+| `POST /v1/transfers` | Move money `{from_account_id, to_account_id, amount_minor, currency, description?}` | **required** | 201 | week 1 |
+| `GET /v1/transactions/{id}` | Header, entries, and `reversed` (derived) | – | 200 | week 4 |
+| `POST /v1/transactions/{id}/reverse` | Compensating transaction | **required** | 201 | week 4 |
+| `POST /v1/holds` | Authorize `{account_id, amount_minor, currency, expires_in_seconds}` (60 to 604,800) | **required** | 201 | week 4 |
+| `POST /v1/holds/{id}/capture` | `{to_account_id, amount_minor?}`; the amount defaults to the whole hold | **required** | 201 | week 4 |
+| `POST /v1/holds/{id}/void` | Release the hold | **required** | 200 | week 4 |
+| `POST /v1/webhook-endpoints` | Register `{url}`; the response shows the secret once | optional | 201 | week 5 |
+| `GET /v1/webhook-deliveries?status=` | Delivery log | – | 200 | week 5 |
+| `POST /admin/reconcile` | Start a reconciliation run | – | 202 | week 4 |
+| `GET /admin/reconciliation-runs/{id}` | Result and exceptions | – | 200 | week 4 |
+| `GET /actuator/health`, `/actuator/prometheus` | Operations | – | 200 | P2, week 6 |
+
+**Transaction kind** is derived, not sent: a transfer out of a system account is recorded as `DEPOSIT`, a transfer
+into one as `WITHDRAWAL`, anything else as `TRANSFER`. Captures are `HOLD_CAPTURE` and reversals `REVERSAL`.
+
+**Idempotency semantics**
+
+| Situation | Response |
+|---|---|
+| First request succeeds | `201` and the body; the `Idempotency-Key` header is echoed |
+| Same key, same payload, original finished | The original status and body again, with `Idempotent-Replay: true`. Nothing moves |
+| Same key, different payload | `422 IDEMPOTENCY_KEY_REUSED`, not stored |
+| Same key while the original is still running | Waits up to `lock_timeout` (2 s), then replays. If the wait times out: `409 REQUEST_IN_PROGRESS` with `Retry-After: 1`, not stored |
+| Deterministic business rejection on the first request | For example `422 INSUFFICIENT_FUNDS`. Stored and replayed for that key, even if funds arrive later |
+| Transient failure (deadlock, serialization failure, lock timeout on an account, database down) | `503 TRY_AGAIN` with `Retry-After`. Not stored, so a retry gets a real run |
+| Missing key on a money-moving POST | `400 MISSING_IDEMPOTENCY_KEY` |
+
+**Request hash:** SHA-256 over `METHOD + " " + path + "\n" + canonical JSON of the body`. Canonical means the parsed
+request re-serialised with keys sorted, no whitespace and numbers as plain integers. Unknown fields and numbers sent
+as strings are rejected with `400`, so two bodies that mean the same thing always hash the same, and any change in
+meaning changes the hash. Headers other than the key do not count.
+
+**Error codes**
+
+| HTTP | `code` | Meaning | Stored for replay? |
+|---|---|---|---|
+| 400 | `MISSING_IDEMPOTENCY_KEY`, `INVALID_REQUEST`, `INVALID_AMOUNT` | Bad input | no (nothing happened) |
+| 401 | `UNAUTHENTICATED` | Missing, unknown or revoked key | no |
+| 404 | `ACCOUNT_NOT_FOUND`, `TRANSACTION_NOT_FOUND`, `HOLD_NOT_FOUND` | Also returned for another tenant's id | yes, on money endpoints |
+| 409 | `REQUEST_IN_PROGRESS` | Duplicate still in flight after the wait | no |
+| 409 | `HOLD_NOT_ACTIVE`, `HOLD_EXPIRED`, `ALREADY_REVERSED` | State conflict | yes |
+| 422 | `IDEMPOTENCY_KEY_REUSED` | Same key, different payload | no |
+| 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `ACCOUNT_NOT_ACTIVE`, `SAME_ACCOUNT` | Business rejection | yes |
+| 500 | `INTERNAL` | Includes a CHECK violation, which means the code missed a rule the database caught | no |
+| 503 | `TRY_AGAIN` | Retries ran out, or the database is unavailable | no |
+
+Example:
+
+```
+POST /v1/transfers
+Idempotency-Key: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+Authorization: Bearer lc_...
+{"from_account_id": 2, "to_account_id": 3, "amount_minor": 30000, "currency": "INR", "description": "rent"}
+
+201 Created
+{"transaction_id": "b1f7…", "status": "POSTED", "kind": "TRANSFER", "amount_minor": 30000, "currency": "INR",
+ "entries": [{"account_id": 2, "account_seq": 41, "amount_minor": -30000, "balance_after_minor": 70000},
+             {"account_id": 3, "account_seq": 17, "amount_minor": 30000, "balance_after_minor": 130000}]}
+```
+
+## 7. Concurrency plan
+
+**One transfer, PESSIMISTIC strategy**
+
+```
+BEGIN                                    READ COMMITTED
+SET LOCAL lock_timeout = '2s'            bounds every wait, including the wait on an in-flight duplicate
+SET LOCAL statement_timeout = '5s'       second guard
+claim_key                                1 row: we own the key. 0 rows: read_key, ROLLBACK, then replay or 422
+lock_accounts (ids ascending)            fewer rows than asked for: ACCOUNT_NOT_FOUND (stored)
+validate in code                         different accounts, both ACTIVE, currency matches, funds available
+                                         a failure is stored with finish_key, then COMMIT
+insert_transaction
+post_line(-amount), post_line(+amount)   lowest account id first; relative updates; RETURNING balance, version
+insert_entry x 2                         account_seq = returned version, balance_after = returned balance
+insert_outbox (transaction.posted)
+finish_key(201, body)
+COMMIT                                   the deferred zero-sum and two-line triggers run here
+```
+
+**Rules**
+
+1. **One request is one database transaction**, run through `TransactionTemplate` with an explicit isolation level:
+   READ COMMITTED for PESSIMISTIC and OPTIMISTIC, SERIALIZABLE for SERIALIZABLE, REPEATABLE READ READ ONLY for
+   reconciliation. No `@Transactional` on the money path, because a retry on the same bean would bypass the proxy.
+2. **The key claim is the first statement.** Duplicates queue behind the same primary key. A crash before commit rolls
+   the claim back with everything else.
+3. **One lock hierarchy everywhere:** idempotency record → accounts in ascending id → hold row → outbox insert. This is
+   what stops A→B and B→A from deadlocking, and why a hold flow reads the hold without a lock, locks the accounts,
+   and only then updates the hold.
+4. **Relative updates only:** `balance_minor = balance_minor + :delta`, never a value computed in Java.
+5. **Funds are checked twice.** In code, for a clean `INSUFFICIENT_FUNDS`; by the `accounts_no_overdraft` CHECK, as
+   the backstop. A CHECK violation reaching the service is a bug: it becomes a `500`, increments
+   `ledger_check_violation_total` and is never stored.
+6. **Deterministic rejections are stored; transient failures are not.** Not found, insufficient funds, currency
+   mismatch, inactive account, same account and state conflicts are written with `finish_key` and committed.
+   Deadlocks, serialization failures, lock timeouts and connection errors roll back and leave no trace.
+7. **Retries live outside the transaction.** `RetryPolicy` retries a whole new transaction on SQLSTATE `40001`,
+   `40P01`, an optimistic update that matched 0 rows, and `55P03` when it came from a statement *after* the key claim.
+   Backoff: full jitter, base 5 ms, cap 200 ms, at most 8 attempts, then `503 TRY_AGAIN`. A `55P03` raised by the
+   key claim itself is never retried: a duplicate of this request is still running, so the answer is `409`. Both
+   waits raise the same SQLSTATE, so the code tracks which statement was running when the error came back.
+8. **A failed statement ends the transaction.** After any error PostgreSQL refuses every further command (`25P02`)
+   until rollback, so nothing can be stored after it. A refusal that must be stored is detected without an error:
+   a row count, `RETURNING`, or `ON CONFLICT DO NOTHING` (`claim_key`, `reversal_insert_tx`, the conditional hold
+   updates).
+9. **Deadlines use the database clock:** `clock_timestamp()`, not `now()` (the transaction's start time, which goes
+   stale while it waits for locks) and not the app server's clock.
+10. **Small pool, short waits.** Hikari `maximum-pool-size` 16 and `connection-timeout` 2 s. A blocked duplicate holds
+    a connection while it waits, so more connections would only queue more waiting.
+
+**The three strategies, and the control**
+
+| Strategy | Isolation | Read | Write | A conflict shows up as | Retried on |
+|---|---|---|---|---|---|
+| PESSIMISTIC | READ COMMITTED | `lock_accounts` (`FOR UPDATE`, ascending) | `post_line` | Waiting | Only a deadlock, which means a broken lock order |
+| OPTIMISTIC | READ COMMITTED | `read_accounts`, no lock | `post_line_optimistic`: `version = :expected`, `status = 'ACTIVE'`, funds guard | 0 rows updated | Every 0-row result |
+| SERIALIZABLE | SERIALIZABLE | `read_accounts`, no lock | `post_line` | `40001` at a write or at commit | Every `40001` and `40P01` |
+| NAIVE (tests only) | READ COMMITTED | Plain read | Absolute balance computed in Java | A silent lost update | Never. It exists to fail |
+
+The strategy is chosen with `ledger.strategy` (one per running app; Compose sets `LEDGER_STRATEGY`). The tests run
+every posting test against all three. Under SERIALIZABLE, a duplicate that overlaps the original makes
+`ON CONFLICT DO NOTHING` raise `40001` instead of returning 0 rows, so the retry's fresh snapshot is what turns it
+into a replay.
+
+**Holds.** Authorize locks the account, checks available funds, raises `held_minor` and inserts the hold. Capture
+reads the hold without a lock to learn its account, locks both accounts in ascending order, then flips the hold with
+`UPDATE … WHERE status = 'ACTIVE' AND expires_at > clock_timestamp()`. One statement then releases the whole hold and
+debits the captured amount, so the CHECK never sees a half-way state; a partial capture returns the rest to available
+funds. Void and the expiry sweeper flip the hold the same way and release it. Capture needs both accounts `ACTIVE`;
+void and expiry always work, because releasing a hold moves no money.
+
+**Reversals.** A new `REVERSAL` transaction whose entries negate the original's, on the same accounts.
+`ON CONFLICT (reverses_transaction_id) DO NOTHING RETURNING id` returns no row for a second reversal, and the service
+stores `409 ALREADY_REVERSED`. A reversal can fail with `INSUFFICIENT_FUNDS` if the receiver has already spent the
+money; the README states that as a business rule.
+
+**Events.** The outbox row is inserted in the same transaction as the posting, so both exist or neither does. One
+publisher is active at a time, elected with `pg_try_advisory_lock` on a dedicated connection. It claims rows with
+`FOR UPDATE SKIP LOCKED`, sends them to Kafka (`acks=all`, idempotent producer, key = transaction id, topic
+`ledger.events`), waits for the ack, then marks them published. A crash between ack and mark sends the event again:
+delivery is at-least-once. Ordering is promised per account (the account lock is held from before the outbox insert
+until commit), not across transactions. With Kafka switched off, the outbox fills and nothing else changes.
+
+**Webhooks.** The consumer inserts into `processed_events` and creates one delivery row per active endpoint in one
+database transaction, then commits the Kafka offset. The dispatcher claims due deliveries with `SKIP LOCKED`, POSTs
+them with `X-Ledger-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`, and backs off 1 s, 5 s, 30 s,
+2 min, 10 min, 1 h, 6 h, then every 6 h until it marks the delivery `DEAD` after the 10th failure. URLs that resolve
+to private or loopback addresses are refused, redirects are not followed, and timeouts and the response size are
+capped.
+
+**Reconciliation** runs in one `REPEATABLE READ READ ONLY` snapshot, so a posting that commits halfway through cannot
+show up as fake drift. It checks the global sum, balance against journal, held against active holds, sequence gaps,
+`version` against the last sequence, the `balance_after` chain and missing outbox events, and writes one exception
+row per finding.
+
+## 8. Test plan
+
+Fast to slow. Everything except the crash test, the large invariant run and the benchmark runs on CI at every push.
+
+**Conventions.** Tests run against a real PostgreSQL 16 started by Testcontainers (never H2: its locking and
+isolation differ, so tests would pass that production would fail). One tenant per test, so tests never truncate the
+journal, which the triggers forbid anyway. Balances are created by real postings from the tenant's `FUNDING`
+account, never by setting `balance_minor`. Once `V2__roles.sql` exists, the service under test connects as
+`ledger_app` and fixtures connect as the owner, so a missing grant fails a test instead of production.
+
+1. **Unit tests, no Docker.** `RequestHasher` (key order and whitespace do not change the hash, a changed amount
+   does, unknown fields rejected); amount validation (0, negative, 10^12 + 1, `Long.MAX_VALUE`, same account, bad
+   currency); `RetryPolicy` (which errors are retried, backoff stays under the cap, stops at the limit, never retries
+   a business error or a `55P03` from the key claim); `Signer` (a known HMAC vector, timestamp tolerance); the webhook
+   backoff schedule.
+2. **Schema tests (P5).** The eleven from the plan: a balanced transaction commits; an unbalanced one fails at
+   commit; `UPDATE`, `DELETE` and `TRUNCATE` on `entries` fail; a cross-currency entry fails; an overdraft fails;
+   `held > balance` fails; a one-line transaction fails at commit; a zero amount fails; two lines for one account in
+   one transaction fail. Plus three: `ledger_app` cannot change the journal even with the triggers off; a second
+   capture of one hold fails on `UNIQUE (hold_id)`; a second reversal gets no row back from `reversal_insert_tx`.
+3. **Posting tests, run for each of the three strategies.** Happy path; insufficient funds stored and replayed;
+   replay returns the original status and body; a reused key with a different payload is `422` and posts nothing; a
+   transient failure is not stored; the two `lock_timeout` paths (a held key gives `409` after about 2 s and stores
+   nothing; a held account lock is retried, ends in `503`, stores nothing, and the same key works once the lock is
+   gone).
+4. **Targeted concurrency tests.** Simultaneous duplicates (16 threads through a barrier with one key, 100 rounds);
+   ping-pong (8 threads, half A→B and half B→A, zero deadlocks for PESSIMISTIC); single-account contention (balance
+   1,000, 50 threads each debit 100: exactly 10 succeed, 40 get `INSUFFICIENT_FUNDS`, no database errors); hold race
+   (capture, void and expiry together, 150 rounds, at most one winner).
+5. **Randomized invariant suite.** 200 accounts, 24 threads, 10,000 operations on CI (200,000 in the nightly job),
+   15% exact duplicates and 3% same key with a different payload, under uniform and hot-account traffic, plus a
+   scarce-funds profile. The seed is printed so a failure can be replayed. Afterwards `InvariantChecker` reads one
+   `REPEATABLE READ READ ONLY` snapshot and asserts every invariant in section 4, and asserts on outcomes: only
+   `POSTED`, `REPLAY`, `MISMATCH`, `INSUFFICIENT_FUNDS`, `SAME_ACCOUNT` and `TRY_AGAIN` may appear. Any database error,
+   including a CHECK violation, fails the run. Each test request carries its key in `transactions.description`, so a
+   key that posted twice is found directly.
+6. **Mutants**, in `src/test` only. Each must fail the suite, for the predicted reason:
+
+   | Mutant | What it breaks | What should catch it |
+   |---|---|---|
+   | `NaiveStrategy` | Lost updates | Balance, chain and conservation checks |
+   | `NoLockStrategy` | The funds check races | Only the outcome assertion (`CHECK_VIOLATION`), and only with scarce funds |
+   | `UnorderedLockStrategy` | Deadlocks | The zero-deadlock assertion in the ping-pong test |
+   | `NoIdempotencyStrategy` | Double charge on retry | Only the duplicate-posting check: conservation of money cannot see a double charge |
+   | `NoOutboxStrategy` | Missing events | `recon_outbox` |
+
+7. **Crash test** (outside the JVM under test, against the Compose stack). Fire transfers with unique keys, kill the
+   app with `SIGKILL` 3 to 5 times at random moments and restart it, then retry every request whose outcome was
+   unknown with its original key until each gets a definite answer. Afterwards: every acknowledged request is in the
+   journal exactly once, no key has two transactions, the customer total is unchanged, no balance is negative, every
+   reconciliation query is empty, and (once Kafka is healthy) no unpublished outbox row is older than a minute.
+
+## 9. Open questions
+
+- **How long to keep idempotency records.** v1 keeps them forever. `SCALING.md` covers monthly partitions and a
+  retention window, and what a window means for a client that retries very late.
+- **Holding a database transaction open while waiting for the Kafka ack.** Accepted at this scale; the alternative
+  (mark rows in flight, publish outside the transaction, mark published afterwards) is a `SCALING.md` item.
+- **Replay status.** Replays return the original status, as Stripe-style APIs do. Always returning `200` would be a
+  one-line change; recorded as a decision either way.
