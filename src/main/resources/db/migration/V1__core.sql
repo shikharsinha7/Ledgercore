@@ -161,5 +161,49 @@ CREATE TABLE reconciliation_exceptions (
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- The journal triggers (append-only, zero-sum per currency, at least two lines) are added to this file in the next
--- step, before this migration has run anywhere that is kept. From then on, applied migrations are never edited.
+-- ===== Journal protection: append-only, balanced, at least two lines =====
+
+CREATE FUNCTION forbid_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION '% on % is not allowed: the journal is append-only', TG_OP, TG_TABLE_NAME
+    USING ERRCODE = 'integrity_constraint_violation';
+END $$;
+
+CREATE TRIGGER entries_append_only      BEFORE UPDATE OR DELETE ON entries
+  FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
+CREATE TRIGGER entries_no_truncate      BEFORE TRUNCATE ON entries
+  FOR EACH STATEMENT EXECUTE FUNCTION forbid_mutation();
+CREATE TRIGGER transactions_append_only BEFORE UPDATE OR DELETE ON transactions
+  FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
+CREATE TRIGGER transactions_no_truncate BEFORE TRUNCATE ON transactions
+  FOR EACH STATEMENT EXECUTE FUNCTION forbid_mutation();
+
+CREATE FUNCTION assert_transaction_balanced() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE bad RECORD;
+BEGIN
+  SELECT currency, SUM(amount_minor) AS total INTO bad
+    FROM entries WHERE transaction_id = NEW.transaction_id
+    GROUP BY currency HAVING SUM(amount_minor) <> 0 LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'transaction % is unbalanced in %: sum=%', NEW.transaction_id, bad.currency, bad.total
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END $$;
+
+CREATE CONSTRAINT TRIGGER entries_zero_sum
+  AFTER INSERT ON entries DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION assert_transaction_balanced();
+
+CREATE FUNCTION assert_transaction_has_lines() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF (SELECT count(*) FROM entries WHERE transaction_id = NEW.id) < 2 THEN
+    RAISE EXCEPTION 'transaction % must have at least two entries', NEW.id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END $$;
+
+CREATE CONSTRAINT TRIGGER transactions_min_lines
+  AFTER INSERT ON transactions DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION assert_transaction_has_lines();

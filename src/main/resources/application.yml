@@ -2,11 +2,12 @@ spring:
   application:
     name: ledgercore
   datasource:
-    # Defaults for running the app from an IDE against `docker compose up postgres`.
-    # Compose and the tests override these (SPRING_DATASOURCE_* environment variables, Testcontainers).
+    # The app connects as ledger_app, the restricted role from V2__roles.sql: it can read and insert the journal but
+    # never update or delete it. These defaults are for running from an IDE against `docker compose up postgres`;
+    # Compose and the tests override the URL.
     url: jdbc:postgresql://localhost:5432/ledger
-    username: ledger_owner
-    password: ledger_owner_pw
+    username: ledger_app
+    password: ${LEDGER_APP_PASSWORD:ledger_app_pw}
     hikari:
       # Small on purpose: a duplicate request blocked on an idempotency key holds its connection while it waits,
       # and more connections than the database can serve add queueing, not throughput.
@@ -14,6 +15,14 @@ spring:
       connection-timeout: 2000
   flyway:
     locations: classpath:db/migration
+    # Migrations run as the schema owner on a separate connection (same URL as the app). The app's role can't
+    # create tables, and the owner's password never reaches the app's connection pool.
+    user: ledger_owner
+    password: ledger_owner_pw
+    placeholders:
+      # Fills ${ledger_app_password} in V2__roles.sql. Same variable as the datasource password above, so the role
+      # is always created with the password the app logs in with.
+      ledger_app_password: ${LEDGER_APP_PASSWORD:ledger_app_pw}
 
 management:
   endpoints:

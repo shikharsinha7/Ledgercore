@@ -29,8 +29,10 @@ services:
       postgres: { condition: service_healthy }
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ledger
-      SPRING_DATASOURCE_USERNAME: ledger_owner   # becomes the restricted ledger_app role once V2__roles.sql exists (P4)
-      SPRING_DATASOURCE_PASSWORD: ledger_owner_pw
+      SPRING_DATASOURCE_USERNAME: ledger_app     # restricted role from V2__roles.sql: no UPDATE/DELETE on the journal
+      LEDGER_APP_PASSWORD: ledger_app_pw         # its password; V2 creates the role with this same value
+      SPRING_FLYWAY_USER: ledger_owner           # migrations run as the owner, on their own connection
+      SPRING_FLYWAY_PASSWORD: ledger_owner_pw
       JAVA_TOOL_OPTIONS: "-Xmx384m"
     ports: ["8080:8080"]
     mem_limit: 640m
