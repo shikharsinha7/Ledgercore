@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: P4 (journal triggers and the ledger_app role)   Last updated: 2026-12-01
+Project: LedgerCore   Step: P5 (schema tests)   Last updated: 2026-12-04
 
 ## Checkpoint gates
 
@@ -23,8 +23,8 @@ Project: LedgerCore   Step: P4 (journal triggers and the ledger_app role)   Last
 | P2 | `chore: scaffold Spring Boot 4 project with Flyway, Testcontainers and CI` | done |
 | P3 | `feat(db): add core tables with balance, currency and overdraft constraints` | done |
 | P4 | `feat(db): make journal append-only and enforce zero-sum transactions at commit` | done |
-| P5 | `test(db): prove the schema rejects unbalanced, mutated and cross-currency entries` | next |
-| P6 | `docs: add invariants and failure-mode tables` | |
+| P5 | `test(db): prove the schema rejects unbalanced, mutated and cross-currency entries` | done |
+| P6 | `docs: add invariants and failure-mode tables` | next |
 | W1 | transfers (PESSIMISTIC), idempotency, API, stored rejections | |
 | W2 | concurrency tests, naive mutant, OPTIMISTIC, SERIALIZABLE | |
 | W3 | invariant suite, scarce funds, mutants, first DECISIONS; tag `v0.1-core` | |
@@ -42,23 +42,23 @@ Project: LedgerCore   Step: P4 (journal triggers and the ledger_app role)   Last
 | 2026-12-01 | Build sandbox | P3: `./mvnw verify`, image build with the pinned Maven checksum, `docker compose up` | 5 tests green; V1 applied, 13 tables |
 | 2026-12-01 | GitHub Actions | CI run #2 (P3 commit) | green |
 | 2026-12-01 | Build sandbox | P4: `./mvnw verify`; `docker compose up`; manual checks of the triggers and the role | 7 tests green; app connects as `ledger_app`; journal refuses changes |
+| 2026-12-03 | GitHub Actions | CI run #3 (P4 commit) | green |
+| 2026-12-04 | Build sandbox | P5: `./mvnw verify` | 50 tests green, one PostgreSQL container |
+| 2026-12-04 | Build sandbox | P5: 24 schema mutants (each rule removed, its test run) | 24 of 24 caught |
 
 ## This step
 
-Done:      V1 now holds the whole verified schema file, byte for byte, including the journal triggers: append-only
-           on `entries` and `transactions` (UPDATE, DELETE, TRUNCATE), zero-sum per currency at commit, and at least
-           two entries per transaction at commit.
-           `V2__roles.sql` creates `ledger_app`, the role the app connects as: it can read and insert the journal,
-           never change it. Its password comes from a Flyway placeholder (`LEDGER_APP_PASSWORD`).
-           Migrations run as `ledger_owner` on a separate connection, in Compose and in the tests alike. The tests no
-           longer use `@ServiceConnection`, which would have handed the app the owner's login.
-           `MigrationTest` now checks: V1 and V2 applied by `ledger_owner`, the app logged in as `ledger_app`, the six
-           journal triggers installed and enabled. Each check was seen failing once (a trigger removed;
-           `@ServiceConnection` put back).
-Next:      P5: one test per constraint, trigger and privilege, each seen failing once.
+Done:      43 schema tests in `src/test/.../schema/`, one per database rule or privilege, each checking the exact
+           SQLSTATE and the name of the constraint or trigger that refused:
+           journal rules (8), append-only triggers (6), account constraints (7), hold constraints (4),
+           at-most-once rules for captures, reversals and posted events (4), the `ledger_app` role (14).
+           Test helpers in `src/test/.../support/`: `Db` (explicit transactions; tells a refused statement from a
+           refused COMMIT), `DbAssertions`, `SqlStates`, `LedgerFixtures` (tenants, accounts, and balances created only
+           by complete, correct postings).
+           Seen failing: 24 mutants, each removing one rule from V1 or V2 (or granting one privilege too many). All 24
+           turned their test red.
+Next:      P6: `docs/invariants.md` and `docs/failure-modes.md`, mapping every invariant and failure to its test.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
-Note:      V1 changed in this step, for the last time. If your local Compose database was created before P4, run
-           `docker compose down -v` once. From now on, applied migrations are never edited.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
            crash variant, webhooks on TaskRelay). The k6 scripts stay, because the benchmark table needs them.
