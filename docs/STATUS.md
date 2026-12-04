@@ -1,11 +1,11 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: P5 (schema tests)   Last updated: 2026-12-04
+Project: LedgerCore   Step: P6 (invariant and failure-mode tables)   Last updated: 2026-12-04
 
 ## Checkpoint gates
 
 - [x] Design doc: schema, invariants, failure list (`docs/design.md`)
-- [ ] Schema and constraint tests green on CI
+- [x] Schema and constraint tests green on CI
 - [ ] Core path implemented (code written with Claude; reviewed and committed by me)
 - [ ] Invariant suite green on CI
 - [ ] Mutation checks: 0 of 5 mutants killed
@@ -24,8 +24,8 @@ Project: LedgerCore   Step: P5 (schema tests)   Last updated: 2026-12-04
 | P3 | `feat(db): add core tables with balance, currency and overdraft constraints` | done |
 | P4 | `feat(db): make journal append-only and enforce zero-sum transactions at commit` | done |
 | P5 | `test(db): prove the schema rejects unbalanced, mutated and cross-currency entries` | done |
-| P6 | `docs: add invariants and failure-mode tables` | next |
-| W1 | transfers (PESSIMISTIC), idempotency, API, stored rejections | |
+| P6 | `docs: add invariants and failure-mode tables` | done |
+| W1 | transfers (PESSIMISTIC), idempotency, API, stored rejections | next |
 | W2 | concurrency tests, naive mutant, OPTIMISTIC, SERIALIZABLE | |
 | W3 | invariant suite, scarce funds, mutants, first DECISIONS; tag `v0.1-core` | |
 | W4 | holds, expiry sweeper, reversals, reconciliation | |
@@ -45,20 +45,18 @@ Project: LedgerCore   Step: P5 (schema tests)   Last updated: 2026-12-04
 | 2026-12-03 | GitHub Actions | CI run #3 (P4 commit) | green |
 | 2026-12-04 | Build sandbox | P5: `./mvnw verify` | 50 tests green, one PostgreSQL container |
 | 2026-12-04 | Build sandbox | P5: 24 schema mutants (each rule removed, its test run) | 24 of 24 caught |
+| 2026-12-04 | GitHub Actions | CI run #4 (P5 commit) | green |
 
 ## This step
 
-Done:      43 schema tests in `src/test/.../schema/`, one per database rule or privilege, each checking the exact
-           SQLSTATE and the name of the constraint or trigger that refused:
-           journal rules (8), append-only triggers (6), account constraints (7), hold constraints (4),
-           at-most-once rules for captures, reversals and posted events (4), the `ledger_app` role (14).
-           Test helpers in `src/test/.../support/`: `Db` (explicit transactions; tells a refused statement from a
-           refused COMMIT), `DbAssertions`, `SqlStates`, `LedgerFixtures` (tenants, accounts, and balances created only
-           by complete, correct postings).
-           Seen failing: 24 mutants, each removing one rule from V1 or V2 (or granting one privilege too many). All 24
-           turned their test red.
-Next:      P6: `docs/invariants.md` and `docs/failure-modes.md`, mapping every invariant and failure to its test.
+Done:      `docs/invariants.md` and `docs/failure-modes.md`. Every invariant (L-INV-1 to 15) and failure mode (L-F-1 to
+           25) has its enforcement, the exact tests that check it today, and the step that adds the rest. Every test
+           name in them was checked against the code. L-F-7 (PostgreSQL killed) has no test, with the reason stated:
+           it's in the Stretch tier.
+           README links to both. Pre-work (P1 to P6) is complete.
+Next:      Week 1: `POST /v1/transfers` with the PESSIMISTIC strategy, idempotency, problem+json errors, stored
+           rejections, and both lock-timeout paths.
 Blocked:   Nothing.
-Not run yet: CI for this commit.
+Not run yet: CI for this commit (documentation only; no code changed).
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
            crash variant, webhooks on TaskRelay). The k6 scripts stay, because the benchmark table needs them.
