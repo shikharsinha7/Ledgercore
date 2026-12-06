@@ -9,8 +9,7 @@ import io.github.shikharsinha7.ledgercore.posting.PostingResult.Posted;
 import io.github.shikharsinha7.ledgercore.support.Db;
 import io.github.shikharsinha7.ledgercore.support.HeldLock;
 import io.github.shikharsinha7.ledgercore.support.LedgerFixtures;
-import java.time.Duration;
-import java.time.Instant;
+import io.github.shikharsinha7.ledgercore.support.LockWaits;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -50,7 +49,7 @@ class LockOrderTest {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try (HeldLock lockOnLower = HeldLock.onAccount(postgres, lower)) {
             Future<PostingResult> transfer = executor.submit(() -> transfers.transfer(transfer(tenant, higher, lower, 100)));
-            waitUntilTheTransferIsWaitingForALock(owner);
+            LockWaits.awaitAppBlockedOn(owner, "FOR UPDATE");
 
             assertThatCode(() -> owner.rolledBack(tx -> tx.sql("SELECT id FROM accounts WHERE id = :id FOR UPDATE NOWAIT")
                     .param("id", higher).query(Long.class).single()))
@@ -63,22 +62,5 @@ class LockOrderTest {
             executor.shutdownNow();
         }
         assertThat(ledger.balance(lower)).isEqualTo(100);
-    }
-
-    /** Polls pg_stat_activity until the app's connection is blocked on a row lock. Must happen well inside 2 s. */
-    private static void waitUntilTheTransferIsWaitingForALock(Db owner) throws InterruptedException {
-        Instant giveUp = Instant.now().plus(Duration.ofMillis(1_500));
-        while (Instant.now().isBefore(giveUp)) {
-            long waiting = owner.jdbc().sql("""
-                            SELECT count(*) FROM pg_stat_activity
-                            WHERE usename = 'ledger_app' AND wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE%'
-                            """)
-                    .query(Long.class).single();
-            if (waiting == 1) {
-                return;
-            }
-            Thread.sleep(10);
-        }
-        throw new AssertionError("the transfer never started waiting for the lock on the lower-id account");
     }
 }

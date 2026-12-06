@@ -251,9 +251,13 @@ COMMIT                                   the deferred zero-sum and two-line trig
    Deadlocks, serialization failures, lock timeouts and connection errors roll back and leave no trace.
 7. **Retries live outside the transaction.** `RetryPolicy` retries a whole new transaction on SQLSTATE `40001`,
    `40P01`, an optimistic update that matched 0 rows, and `55P03` when it came from a statement *after* the key claim.
-   Backoff: full jitter, base 5 ms, cap 200 ms, at most 8 attempts, then `503 TRY_AGAIN`. A `55P03` raised by the
-   key claim itself is never retried: a duplicate of this request is still running, so the answer is `409`. Both
-   waits raise the same SQLSTATE, so the code tracks which statement was running when the error came back.
+   Backoff: full jitter, base 5 ms, cap 200 ms. At most 8 attempts, and no new attempt starts once 3 seconds have
+   passed since the first one began; then `503 TRY_AGAIN`. (The budget was added in week 1: a lock timeout already
+   costs 2 s, so eight in a row would keep a client waiting over 16 s. With it, a lock timeout gets one retry, about
+   4 s in all, and the millisecond-scale failures still get all 8 attempts.) A statement timeout (`57014`) or a
+   failed connection is not retried at all: `503 TRY_AGAIN` at once. A `55P03` raised by the key claim itself is
+   never retried: a duplicate of this request is still running, so the answer is `409`. Both waits raise the same
+   SQLSTATE, so the code converts the claim's timeout where the claim runs, before it can be mistaken for the other.
 8. **A failed statement ends the transaction.** After any error PostgreSQL refuses every further command (`25P02`)
    until rollback, so nothing can be stored after it. A refusal that must be stored is detected without an error:
    a row count, `RETURNING`, or `ON CONFLICT DO NOTHING` (`claim_key`, `reversal_insert_tx`, the conditional hold

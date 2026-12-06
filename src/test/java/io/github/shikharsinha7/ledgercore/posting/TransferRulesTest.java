@@ -77,7 +77,7 @@ class TransferRulesTest {
     }
 
     private static TransferCommand command(long from, long to, long amount) {
-        return new TransferCommand(TENANT, from, to, amount, "INR", null);
+        return new TransferCommand(TENANT, "key", new byte[32], from, to, amount, "INR", null);
     }
 
     private static AccountRow customer(long id, long balance) {

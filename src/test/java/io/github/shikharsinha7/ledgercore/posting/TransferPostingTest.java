@@ -11,6 +11,7 @@ import io.github.shikharsinha7.ledgercore.support.Db;
 import io.github.shikharsinha7.ledgercore.support.LedgerChecks;
 import io.github.shikharsinha7.ledgercore.support.LedgerChecks.Snapshot;
 import io.github.shikharsinha7.ledgercore.support.LedgerFixtures;
+import io.github.shikharsinha7.ledgercore.support.TransferCommands;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -79,8 +80,7 @@ class TransferPostingTest {
 
     @Test
     void answerDescribesWhatWasWritten() {
-        TransferCommand command = new TransferCommand(tenant, alice, bob, 300, "INR", "rent");
-        Posted posted = (Posted) transfers.transfer(command);
+        Posted posted = (Posted) transfers.transfer(transfer(tenant, TransferCommands.newKey(), alice, bob, 300, "INR", "rent"));
 
         JsonNode body = json.readTree(posted.body());
         assertThat(body.get("transaction_id").asString()).isEqualTo(posted.transactionId().toString());

@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W1.1 (transfers with ordered row locks)   Last updated: 2026-12-06
+Project: LedgerCore   Step: W1.2 (idempotency keys)   Last updated: 2026-12-06
 
 ## Checkpoint gates
 
@@ -26,8 +26,8 @@ Project: LedgerCore   Step: W1.1 (transfers with ordered row locks)   Last updat
 | P5 | `test(db): prove the schema rejects unbalanced, mutated and cross-currency entries` | done |
 | P6 | `docs: add invariants and failure-mode tables` | done |
 | W1.1 | `feat(posting): post balanced transfers with ordered row locks` | done |
-| W1.2 | `feat(idempotency): claim key in-transaction and replay stored responses` | next |
-| W1.3 | `feat(api): POST /v1/transfers with problem+json error mapping` | |
+| W1.2 | `feat(idempotency): claim key in-transaction and replay stored responses` | done |
+| W1.3 | `feat(api): POST /v1/transfers with problem+json error mapping` | next |
 | W1.4 | `test(posting): rejections are stored, transient errors are not` | |
 | W2 | concurrency tests, naive mutant, OPTIMISTIC, SERIALIZABLE | |
 | W3 | invariant suite, scarce funds, mutants, first DECISIONS; tag `v0.1-core` | |
@@ -52,17 +52,21 @@ Project: LedgerCore   Step: W1.1 (transfers with ordered row locks)   Last updat
 | 2026-12-04 | GitHub Actions | CI run #5 (P6 commit) | green |
 | 2026-12-06 | Build sandbox | W1.1: `./mvnw verify` | 72 tests green |
 | 2026-12-06 | Build sandbox | W1.1: 10 code mutants (lock order, tenant filter, each business rule, outbox, kind, signs) | 10 of 10 caught |
+| 2026-12-06 | Build sandbox | W1.2: `./mvnw verify` | 99 tests green |
+| 2026-12-06 | Build sandbox | W1.2: 13 code mutants (claim, hash check, claim timeout, stored answer, tenant in `read_key`, retry rules, budget, jitter, canonical JSON) | 13 of 13 caught, after one test was strengthened (jitter) |
 
 ## This step
 
-Done:      The PESSIMISTIC posting path, called through `TransferService`. One READ COMMITTED transaction per
-           attempt: lock both accounts lowest id first, check the rules on the locked rows, write the journal header,
-           change each balance relative to itself, write the entries, write the `transaction.posted` outbox event.
-           A refused transfer rolls back and writes nothing. Tests: what a transfer writes (entries, sequence
-           numbers, balances, kind, event), each of the five business rejections, and a test that sees the lock order
-           (`LockOrderTest`). `LedgerChecks` runs the reconciliation queries over one tenant after the posting tests.
-Next:      W1.2: claim the `Idempotency-Key` as the first statement, store every answer with the key, replay it,
-           refuse a reused key with another payload, and retry transient failures outside the transaction.
+Done:      Idempotency. The key is claimed by the transaction's first statement. A taken key replays its stored
+           answer, or refuses a different request (hash mismatch); a success and every business rejection are stored
+           with the key in the same transaction. `TransferService` retries transient failures with a fresh
+           transaction: 40001, 40P01, and a lock timeout after the claim, with full-jitter backoff, at most 8 attempts
+           and a 3 s budget (new; reason in design.md section 7, rule 7). A lock timeout on the claim itself means a
+           duplicate is still running: `Busy`, never retried. Tests cover replay, mismatch, tenant scoping, a duplicate
+           that waits then replays, a duplicate still running (`Busy` after 2 s), and an account locked elsewhere
+           (`TryAgain` after about 4 s, nothing stored, the key free afterwards).
+Next:      W1.3: the HTTP API: `POST /v1/transfers`, `POST /v1/accounts`, `GET /v1/accounts/{id}`, strict request
+           parsing, problem+json errors, the temporary `X-Tenant-Id` filter.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
