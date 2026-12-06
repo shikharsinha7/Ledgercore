@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W1.2 (idempotency keys)   Last updated: 2026-12-06
+Project: LedgerCore   Step: W1.3 (the HTTP API)   Last updated: 2026-12-06
 
 ## Checkpoint gates
 
@@ -27,8 +27,8 @@ Project: LedgerCore   Step: W1.2 (idempotency keys)   Last updated: 2026-12-06
 | P6 | `docs: add invariants and failure-mode tables` | done |
 | W1.1 | `feat(posting): post balanced transfers with ordered row locks` | done |
 | W1.2 | `feat(idempotency): claim key in-transaction and replay stored responses` | done |
-| W1.3 | `feat(api): POST /v1/transfers with problem+json error mapping` | next |
-| W1.4 | `test(posting): rejections are stored, transient errors are not` | |
+| W1.3 | `feat(api): POST /v1/transfers with problem+json error mapping` | done |
+| W1.4 | `test(posting): rejections are stored, transient errors are not` | next |
 | W2 | concurrency tests, naive mutant, OPTIMISTIC, SERIALIZABLE | |
 | W3 | invariant suite, scarce funds, mutants, first DECISIONS; tag `v0.1-core` | |
 | W4 | holds, expiry sweeper, reversals, reconciliation | |
@@ -54,19 +54,21 @@ Project: LedgerCore   Step: W1.2 (idempotency keys)   Last updated: 2026-12-06
 | 2026-12-06 | Build sandbox | W1.1: 10 code mutants (lock order, tenant filter, each business rule, outbox, kind, signs) | 10 of 10 caught |
 | 2026-12-06 | Build sandbox | W1.2: `./mvnw verify` | 99 tests green |
 | 2026-12-06 | Build sandbox | W1.2: 13 code mutants (claim, hash check, claim timeout, stored answer, tenant in `read_key`, retry rules, budget, jitter, canonical JSON) | 13 of 13 caught, after one test was strengthened (jitter) |
+| 2026-12-06 | Build sandbox | W1.3: `./mvnw verify` | 169 tests green |
+| 2026-12-06 | Build sandbox | W1.3: 17 code mutants (tenant check, key checks, strict parsing, amount range, hash input, response headers and types, account endpoints) | 17 of 17 caught, after one test was fixed (duplicate key) |
+| 2026-12-06 | Build sandbox | W1.3: image build, `docker compose up`, the README's "Try it" steps with curl | deposit, transfer, replay, reused key and insufficient funds as documented; app connected as `ledger_app` |
 
 ## This step
 
-Done:      Idempotency. The key is claimed by the transaction's first statement. A taken key replays its stored
-           answer, or refuses a different request (hash mismatch); a success and every business rejection are stored
-           with the key in the same transaction. `TransferService` retries transient failures with a fresh
-           transaction: 40001, 40P01, and a lock timeout after the claim, with full-jitter backoff, at most 8 attempts
-           and a 3 s budget (new; reason in design.md section 7, rule 7). A lock timeout on the claim itself means a
-           duplicate is still running: `Busy`, never retried. Tests cover replay, mismatch, tenant scoping, a duplicate
-           that waits then replays, a duplicate still running (`Busy` after 2 s), and an account locked elsewhere
-           (`TryAgain` after about 4 s, nothing stored, the key free afterwards).
-Next:      W1.3: the HTTP API: `POST /v1/transfers`, `POST /v1/accounts`, `GET /v1/accounts/{id}`, strict request
-           parsing, problem+json errors, the temporary `X-Tenant-Id` filter.
+Done:      The HTTP API. `POST /v1/transfers` (key required, strict JSON, one answer per result type),
+           `POST /v1/accounts` and `GET /v1/accounts/{id}`. Every error is `application/problem+json` with a `code`.
+           A temporary interceptor reads the tenant from `X-Tenant-Id`. Two decisions recorded in design.md section 6:
+           account creation takes no idempotency key (`external_ref` plays that role, `409 EXTERNAL_REF_TAKEN`), and
+           the tenant check is an interceptor, not a filter (a filter broke context startup in the tests).
+           `ops/dev-tenant.sql` and a "Try it" section in the README, for trying it by hand.
+           `spring-boot-starter-validation` removed from the pom: nothing uses Bean Validation.
+Next:      W1.4: tests that every business rejection is stored and replayed even after the state changes, and that
+           transient failures (injected 40001, statement timeout, a CHECK violation) are never stored.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL

@@ -5,8 +5,8 @@ concurrently, or interrupted by a crash in the middle of a write.
 
 [![ci](https://github.com/shikharsinha7/ledgercore/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/ledgercore/actions/workflows/ci.yml)
 
-**Status: under construction.** The database schema and its tests are done, and so is the code that posts a transfer
-(row locks, journal entries, outbox event) with idempotency keys and retries. The HTTP API comes next.
+**Status: under construction.** Transfers work end to end over HTTP: row locks, journal entries, an outbox event,
+idempotency keys with replay, and retries. Next come two more concurrency strategies and the randomized test suite.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
@@ -19,7 +19,30 @@ Needs Docker.
 docker compose up --build
 ```
 
-Then `http://localhost:8080/actuator/health` should answer `{"status":"UP"}`.
+Then `http://localhost:8080/actuator/health` should answer with `"status":"UP"`.
+
+## Try it
+
+Until API keys exist, a request names its tenant in an `X-Tenant-Id` header (local use only). Create a tenant and its
+funding account (money enters the ledger from there), then a customer account:
+
+```
+docker compose exec -T postgres psql -U ledger_owner -d ledger < ops/dev-tenant.sql   # prints tenant, funding_account
+TENANT=<tenant>; FUNDING=<funding_account>
+curl -X POST localhost:8080/v1/accounts -H "X-Tenant-Id: $TENANT" -H 'Content-Type: application/json' \
+     -d '{"currency":"INR","external_ref":"alice"}'                                     # answers with the new "id"
+ALICE=<id>
+```
+
+Move ₹1,000 into it (amounts are minor units: 100000 paise). Run the same command twice: the second answer is the
+first one again, marked `Idempotent-Replay: true`, and the money moves once.
+
+```
+curl -i -X POST localhost:8080/v1/transfers -H "X-Tenant-Id: $TENANT" -H 'Content-Type: application/json' \
+     -H 'Idempotency-Key: deposit-1' \
+     -d "{\"from_account_id\":$FUNDING,\"to_account_id\":$ALICE,\"amount_minor\":100000,\"currency\":\"INR\"}"
+curl localhost:8080/v1/accounts/$ALICE -H "X-Tenant-Id: $TENANT"
+```
 
 ## Run the tests
 

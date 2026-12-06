@@ -2,6 +2,7 @@ package io.github.shikharsinha7.ledgercore.posting;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -60,5 +61,50 @@ public class AccountRepository {
 
     /** The account's balance and version right after a posting: the new entry's balance_after and account_seq. */
     public record BalanceChange(long balanceMinor, long version) {
+    }
+
+    // ----- account administration through the API: create and read (not part of ledger_ops.sql) -----
+
+    /**
+     * Creates a customer account (never a system account: {@code allow_negative} keeps its default, false). Empty
+     * when the tenant already has an account with this {@code external_ref}: {@code ON CONFLICT DO NOTHING} reports
+     * that as "no row" rather than as an error.
+     */
+    public Optional<Account> create(UUID tenantId, String externalRef, String currency) {
+        return jdbc.sql("""
+                        INSERT INTO accounts (tenant_id, external_ref, currency) VALUES (:tenant_id, :external_ref, :currency)
+                        ON CONFLICT (tenant_id, external_ref) DO NOTHING
+                        RETURNING id, external_ref, currency, allow_negative, balance_minor, held_minor, version, status
+                        """)
+                .param("tenant_id", tenantId)
+                .param("external_ref", externalRef)
+                .param("currency", currency)
+                .query(Account.class)
+                .optional();
+    }
+
+    /** The tenant's account with this id. Another tenant's account is not found, exactly like a missing one. */
+    public Optional<Account> find(UUID tenantId, long accountId) {
+        return jdbc.sql("""
+                        SELECT id, external_ref, currency, allow_negative, balance_minor, held_minor, version, status
+                        FROM accounts WHERE id = :id AND tenant_id = :tenant_id
+                        """)
+                .param("id", accountId)
+                .param("tenant_id", tenantId)
+                .query(Account.class)
+                .optional();
+    }
+
+    public Optional<Long> findIdByExternalRef(UUID tenantId, String externalRef) {
+        return jdbc.sql("SELECT id FROM accounts WHERE tenant_id = :tenant_id AND external_ref = :external_ref")
+                .param("tenant_id", tenantId)
+                .param("external_ref", externalRef)
+                .query(Long.class)
+                .optional();
+    }
+
+    /** A whole {@code accounts} row, for reading through the API. */
+    public record Account(long id, String externalRef, String currency, boolean allowNegative, long balanceMinor,
+                          long heldMinor, long version, String status) {
     }
 }

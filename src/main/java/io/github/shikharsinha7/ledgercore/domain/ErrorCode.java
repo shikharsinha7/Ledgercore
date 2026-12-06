@@ -3,9 +3,23 @@ package io.github.shikharsinha7.ledgercore.domain;
 /**
  * The stable error codes clients branch on, each with its HTTP status. They appear as the {@code code} field of an
  * {@code application/problem+json} body (see {@link Problem}). The table in docs/design.md, section 6, says which are
- * stored for replay.
+ * stored for replay: only the business rejections, because only they are a decision about the request itself.
  */
 public enum ErrorCode {
+
+    // ----- 400: the request itself is invalid. Nothing happened, nothing is stored. -----
+
+    /** A money-moving POST came without an {@code Idempotency-Key} header. */
+    MISSING_IDEMPOTENCY_KEY(400),
+    /** Malformed JSON, an unknown field, a value of the wrong type or format. */
+    INVALID_REQUEST(400),
+    /** {@code amount_minor} is missing, not a whole number, or outside 1 to 10^12. */
+    INVALID_AMOUNT(400),
+
+    /** No valid tenant. (Until API keys arrive: a missing, malformed or unknown {@code X-Tenant-Id}.) */
+    UNAUTHENTICATED(401),
+
+    // ----- business rejections: stored with the key and replayed -----
 
     /** The account doesn't exist, or belongs to another tenant: the two look the same on purpose. */
     ACCOUNT_NOT_FOUND(404),
@@ -16,7 +30,20 @@ public enum ErrorCode {
     /** One of the accounts is FROZEN or CLOSED. */
     ACCOUNT_NOT_ACTIVE(422),
     /** The source and destination are the same account. */
-    SAME_ACCOUNT(422);
+    SAME_ACCOUNT(422),
+
+    // ----- answers about the key or the moment, never stored -----
+
+    /** A request with this key was still running after a 2 s wait. Retry later with the same key. */
+    REQUEST_IN_PROGRESS(409),
+    /** This {@code Idempotency-Key} was used before for a different request. */
+    IDEMPOTENCY_KEY_REUSED(422),
+    /** Account creation: the tenant already has an account with this {@code external_ref}. */
+    EXTERNAL_REF_TAKEN(409),
+    /** A bug, including a CHECK violation: the database caught a rule the code should have enforced. */
+    INTERNAL(500),
+    /** The database couldn't do it now (retries ran out, a timeout, no connection). Retry with the same key. */
+    TRY_AGAIN(503);
 
     private final int httpStatus;
 

@@ -136,8 +136,12 @@ Base path `/v1`. JSON bodies with snake_case field names. Errors use `applicatio
 extra `code` field. Amounts are integers in minor units.
 
 **Who is calling.** `Authorization: Bearer <api-key>`; the SHA-256 of the key identifies the tenant (week 5). Until
-the auth step lands, a temporary filter reads the tenant from an `X-Tenant-Id` header. Both put the tenant in the same
-request attribute, so controllers do not change when the temporary filter is deleted.
+the auth step lands, a temporary Spring MVC interceptor reads the tenant id from an `X-Tenant-Id` header and checks it
+exists (`401 UNAUTHENTICATED` otherwise, the same answer for a missing, malformed or unknown id). Both put the tenant
+in the same request attribute, so controllers do not change when the temporary interceptor is replaced. (An
+interceptor rather than a servlet filter: Spring Boot creates filters while it starts the web server, before other
+beans, and a filter that needs the database pulls the connection pool and Flyway forward into that moment. Found in
+week 1, when the tests' container URL wasn't registered yet at that point.)
 
 **Tenants and system accounts are not created through the API.** An admin script that runs as the database owner
 creates a tenant, its API key and its `FUNDING` account (week 5). `POST /v1/accounts` therefore refuses
@@ -149,8 +153,8 @@ token from the `LEDGER_ADMIN_TOKEN` environment variable.
 
 | Method and path | Purpose | `Idempotency-Key` | Success | Step |
 |---|---|---|---|---|
-| `POST /v1/accounts` | Create an account `{external_ref?, currency}` | optional | 201 | week 1 |
-| `GET /v1/accounts/{id}` | `{id, currency, balance_minor, held_minor, available_minor, version, status}` | – | 200 | week 1 |
+| `POST /v1/accounts` | Create a customer account `{currency, external_ref?}` | – (see below) | 201 | week 1 |
+| `GET /v1/accounts/{id}` | `{id, external_ref, currency, balance_minor, held_minor, available_minor, version, status, allow_negative}` | – | 200 | week 1 |
 | `POST /v1/transfers` | Move money `{from_account_id, to_account_id, amount_minor, currency, description?}` | **required** | 201 | week 1 |
 | `GET /v1/transactions/{id}` | Header, entries, and `reversed` (derived) | – | 200 | week 4 |
 | `POST /v1/transactions/{id}/reverse` | Compensating transaction | **required** | 201 | week 4 |
@@ -162,6 +166,16 @@ token from the `LEDGER_ADMIN_TOKEN` environment variable.
 | `POST /admin/reconcile` | Start a reconciliation run | – | 202 | week 4 |
 | `GET /admin/reconciliation-runs/{id}` | Result and exceptions | – | 200 | week 4 |
 | `GET /actuator/health`, `/actuator/prometheus` | Operations | – | 200 | P2, week 6 |
+
+**Creating an account takes no `Idempotency-Key`** (changed in week 1; the plan had it optional). It moves no money,
+and a key that's optional is a key clients forget. A client that may retry a create sends an `external_ref`, unique per
+tenant: the retry gets `409 EXTERNAL_REF_TAKEN` naming the account that already exists, and creates nothing.
+
+**Request validation** happens before any database work, and a failure is a `400` that stores nothing. The body must
+be one JSON object with only the endpoint's fields, no key twice; ids and amounts are JSON integers (not `"100"`, not
+`100.0`). `amount_minor` is 1 to 10^12 (`INVALID_AMOUNT`); account ids are positive; `currency` is three capital
+letters; `description` is at most 500 characters; `Idempotency-Key` is 1 to 255 characters. A body that isn't
+`application/json` gets `415`.
 
 **Transaction kind** is derived, not sent: a transfer from a system account to a customer is recorded as `DEPOSIT`,
 from a customer to a system account as `WITHDRAWAL`, anything else (including between two system accounts, where no
@@ -193,6 +207,7 @@ meaning changes the hash. Headers other than the key do not count.
 | 404 | `ACCOUNT_NOT_FOUND`, `TRANSACTION_NOT_FOUND`, `HOLD_NOT_FOUND` | Also returned for another tenant's id | yes, on money endpoints |
 | 409 | `REQUEST_IN_PROGRESS` | Duplicate still in flight after the wait | no |
 | 409 | `HOLD_NOT_ACTIVE`, `HOLD_EXPIRED`, `ALREADY_REVERSED` | State conflict | yes |
+| 409 | `EXTERNAL_REF_TAKEN` | Account creation: the tenant already has an account with this `external_ref` | no |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | Same key, different payload | no |
 | 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `ACCOUNT_NOT_ACTIVE`, `SAME_ACCOUNT` | Business rejection | yes |
 | 500 | `INTERNAL` | Includes a CHECK violation, which means the code missed a rule the database caught | no |
