@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W1.4 (stored and unstored outcomes); week 1 done   Last updated: 2026-12-06
+Project: LedgerCore   Step: W2.1 (concurrency tests)   Last updated: 2026-12-07
 
 ## Checkpoint gates
 
@@ -29,7 +29,10 @@ Project: LedgerCore   Step: W1.4 (stored and unstored outcomes); week 1 done   L
 | W1.2 | `feat(idempotency): claim key in-transaction and replay stored responses` | done |
 | W1.3 | `feat(api): POST /v1/transfers with problem+json error mapping` | done |
 | W1.4 | `test(posting): rejections are stored, transient errors are not` | done |
-| W2 | concurrency tests, naive mutant, OPTIMISTIC, SERIALIZABLE | next |
+| W2.1 | `test(concurrency): simultaneous duplicates, ping-pong and single-account debit tests` | done |
+| W2.2 | `test(mutants): add NaiveStrategy and show lost updates break reconciliation` | next |
+| W2.3 | `feat(posting): add OPTIMISTIC strategy with version guard and jittered retry` | |
+| W2.4 | `feat(posting): add SERIALIZABLE strategy with 40001 retry` | |
 | W3 | invariant suite, scarce funds, mutants, first DECISIONS; tag `v0.1-core` | |
 | W4 | holds, expiry sweeper, reversals, reconciliation | |
 | W5 | outbox, Kafka, webhooks, API-key auth, crash test | |
@@ -59,18 +62,19 @@ Project: LedgerCore   Step: W1.4 (stored and unstored outcomes); week 1 done   L
 | 2026-12-06 | Build sandbox | W1.3: image build, `docker compose up`, the README's "Try it" steps with curl | deposit, transfer, replay, reused key and insufficient funds as documented; app connected as `ledger_app` |
 | 2026-12-06 | Build sandbox | W1.4: `./mvnw verify` | 181 tests green |
 | 2026-12-06 | Build sandbox | W1.4: 7 new code mutants, and the 40 from W1.1 to W1.3 again on the final week-1 code | 47 of 47 caught |
+| 2026-12-06 | GitHub | W1.2 to W1.4 pushed; `main` compared with the W1.4 snapshot | identical |
+| 2026-12-07 | Build sandbox | W2.1: `ConcurrencyTest` 4 times in a row | green every time, 16–29 s |
+| 2026-12-07 | Build sandbox | W2.1: 5 code mutants (lock in request order, no row lock, no key claim, no hash check, no funds check) | 5 of 5 caught |
 
 ## This step
 
-Done:      Tests only. Every business rejection (insufficient funds, not found, frozen, currency mismatch, same account)
-           is stored with its key and replayed, also after the state that caused it changed. Transient failures leave
-           nothing: a real 40001 raised after the claim is retried and only the successful attempt is kept; when
-           retries run out, nothing is stored and the key still works; a statement timeout is not retried; a CHECK
-           violation is a bug (not retried, not stored, a plain `500`). The failures are injected by a test-only
-           variant of the PESSIMISTIC strategy that makes PostgreSQL raise the real error inside the transaction.
-           Week 1 is complete: every acceptance item in plan section 2.17 has a test.
-Next:      Week 2: the concurrency tests (simultaneous duplicates, ping-pong, single-account contention), the
-           `NaiveStrategy` mutant, then the OPTIMISTIC and SERIALIZABLE strategies, run through the same posting tests.
+Done:      `ConcurrencyTest`: requests released together through a barrier. 16 copies of one request (100 rounds:
+           one posts, 15 replay its answer); 16 different requests on one key (one runs, 15 refused); 8 threads
+           sending money both ways between two accounts (2,400 transfers, no deadlock, no retry); 50 debits against
+           one balance (exactly 10 post, 40 refused, no error). Two test helpers: `Concurrently` (the barrier) and
+           `CountingStrategy` (counts attempts, deadlocks, serialization failures and lock timeouts).
+Next:      W2.2: the `NaiveStrategy` mutant (read the balance, compute in Java, write it back) and a test that shows
+           its lost updates break reconciliation while PESSIMISTIC, under the same load, doesn't.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
