@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: P6 (invariant and failure-mode tables)   Last updated: 2026-12-04
+Project: LedgerCore   Step: W1.1 (transfers with ordered row locks)   Last updated: 2026-12-06
 
 ## Checkpoint gates
 
@@ -25,7 +25,10 @@ Project: LedgerCore   Step: P6 (invariant and failure-mode tables)   Last update
 | P4 | `feat(db): make journal append-only and enforce zero-sum transactions at commit` | done |
 | P5 | `test(db): prove the schema rejects unbalanced, mutated and cross-currency entries` | done |
 | P6 | `docs: add invariants and failure-mode tables` | done |
-| W1 | transfers (PESSIMISTIC), idempotency, API, stored rejections | next |
+| W1.1 | `feat(posting): post balanced transfers with ordered row locks` | done |
+| W1.2 | `feat(idempotency): claim key in-transaction and replay stored responses` | next |
+| W1.3 | `feat(api): POST /v1/transfers with problem+json error mapping` | |
+| W1.4 | `test(posting): rejections are stored, transient errors are not` | |
 | W2 | concurrency tests, naive mutant, OPTIMISTIC, SERIALIZABLE | |
 | W3 | invariant suite, scarce funds, mutants, first DECISIONS; tag `v0.1-core` | |
 | W4 | holds, expiry sweeper, reversals, reconciliation | |
@@ -46,17 +49,21 @@ Project: LedgerCore   Step: P6 (invariant and failure-mode tables)   Last update
 | 2026-12-04 | Build sandbox | P5: `./mvnw verify` | 50 tests green, one PostgreSQL container |
 | 2026-12-04 | Build sandbox | P5: 24 schema mutants (each rule removed, its test run) | 24 of 24 caught |
 | 2026-12-04 | GitHub Actions | CI run #4 (P5 commit) | green |
+| 2026-12-04 | GitHub Actions | CI run #5 (P6 commit) | green |
+| 2026-12-06 | Build sandbox | W1.1: `./mvnw verify` | 72 tests green |
+| 2026-12-06 | Build sandbox | W1.1: 10 code mutants (lock order, tenant filter, each business rule, outbox, kind, signs) | 10 of 10 caught |
 
 ## This step
 
-Done:      `docs/invariants.md` and `docs/failure-modes.md`. Every invariant (L-INV-1 to 15) and failure mode (L-F-1 to
-           25) has its enforcement, the exact tests that check it today, and the step that adds the rest. Every test
-           name in them was checked against the code. L-F-7 (PostgreSQL killed) has no test, with the reason stated:
-           it's in the Stretch tier.
-           README links to both. Pre-work (P1 to P6) is complete.
-Next:      Week 1: `POST /v1/transfers` with the PESSIMISTIC strategy, idempotency, problem+json errors, stored
-           rejections, and both lock-timeout paths.
+Done:      The PESSIMISTIC posting path, called through `TransferService`. One READ COMMITTED transaction per
+           attempt: lock both accounts lowest id first, check the rules on the locked rows, write the journal header,
+           change each balance relative to itself, write the entries, write the `transaction.posted` outbox event.
+           A refused transfer rolls back and writes nothing. Tests: what a transfer writes (entries, sequence
+           numbers, balances, kind, event), each of the five business rejections, and a test that sees the lock order
+           (`LockOrderTest`). `LedgerChecks` runs the reconciliation queries over one tenant after the posting tests.
+Next:      W1.2: claim the `Idempotency-Key` as the first statement, store every answer with the key, replay it,
+           refuse a reused key with another payload, and retry transient failures outside the transaction.
 Blocked:   Nothing.
-Not run yet: CI for this commit (documentation only; no code changed).
+Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
            crash variant, webhooks on TaskRelay). The k6 scripts stay, because the benchmark table needs them.

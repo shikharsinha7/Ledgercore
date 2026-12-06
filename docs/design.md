@@ -163,8 +163,9 @@ token from the `LEDGER_ADMIN_TOKEN` environment variable.
 | `GET /admin/reconciliation-runs/{id}` | Result and exceptions | – | 200 | week 4 |
 | `GET /actuator/health`, `/actuator/prometheus` | Operations | – | 200 | P2, week 6 |
 
-**Transaction kind** is derived, not sent: a transfer out of a system account is recorded as `DEPOSIT`, a transfer
-into one as `WITHDRAWAL`, anything else as `TRANSFER`. Captures are `HOLD_CAPTURE` and reversals `REVERSAL`.
+**Transaction kind** is derived, not sent: a transfer from a system account to a customer is recorded as `DEPOSIT`,
+from a customer to a system account as `WITHDRAWAL`, anything else (including between two system accounts, where no
+money enters or leaves) as `TRANSFER`. Captures are `HOLD_CAPTURE` and reversals `REVERSAL`.
 
 **Idempotency semantics**
 

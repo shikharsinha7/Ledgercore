@@ -4,7 +4,8 @@ What can go wrong, what LedgerCore does about it, how you'd notice in production
 design behind it is in [design.md](design.md), section 5.
 
 Rules for this file are the same as for [invariants.md](invariants.md): a test is listed under **Test** only once
-it exists and is green on CI; otherwise the row says which step adds it. A row with no test says why.
+it exists and passes (CI runs all of them on every push); otherwise the row says which step adds it. A row with no
+test says why.
 
 The metric names are the ones planned for week 6 (plan section 2.15). They don't exist yet.
 
@@ -17,11 +18,11 @@ The metric names are the ones planned for week 6 (plan section 2.15). They don't
 | L-F-5 | The app is killed before COMMIT | PostgreSQL rolls the whole transaction back: no key, no money moved | Nothing to repair; the client retries | Week 5: crash test |
 | L-F-6 | The app is killed after COMMIT, before answering | Money moved; the client's retry is a replay | Replay counter | Week 5: crash test |
 | L-F-7 | PostgreSQL is killed mid-load | Each transaction is kept whole or lost whole (write-ahead log); clients see errors and retry | Connection errors | **No test.** The variant that kills PostgreSQL is in the Stretch tier, not built for v1.0. The behaviour is PostgreSQL's own durability guarantee |
-| L-F-8 | A→B and B→A at the same time | Accounts are locked in ascending id order, so no deadlock. If one happens anyway (a bug), `40P01` is retried and counted | `ledger_deadlocks_total` must stay 0 | Week 2: ping-pong test (0 deadlocks). Week 3: the `UnorderedLockStrategy` mutant must produce deadlocks |
+| L-F-8 | A→B and B→A at the same time | Accounts are locked in ascending id order, so no deadlock. If one happens anyway (a bug), `40P01` is retried and counted | `ledger_deadlocks_total` must stay 0 | The order itself: `LockOrderTest.locksTheLowerIdFirstEvenWhenMoneyMovesTheOtherWay`. Week 2: ping-pong test (0 deadlocks). Week 3: the `UnorderedLockStrategy` mutant must produce deadlocks |
 | L-F-9 | Serialization failure under the SERIALIZABLE strategy | Retried with jittered backoff; `503 TRY_AGAIN` after the last attempt | `ledger_serialization_failures_total` | Week 2: SERIALIZABLE strategy tests |
 | L-F-10 | Optimistic version conflict | Retried; `503 TRY_AGAIN` after the last attempt | `ledger_optimistic_retries_total` | Week 2: OPTIMISTIC strategy tests; hot-account test |
 | L-F-11 | Lost update from a read-modify-write in Java | Money created or destroyed. Only the test-only naive strategy does this | Reconciliation drift | Week 2: `NaiveStrategy` must fail the checks |
-| L-F-12 | Two debits race for one balance | One gets a stored `422 INSUFFICIENT_FUNDS`. The CHECK is the backstop, and if it ever fires it's a bug | `ledger_check_violation_total` must stay 0 | Backstop: `AccountConstraintsTest.customerCannotGoBelowZero`. Week 2: 50 threads debit one account |
+| L-F-12 | Two debits race for one balance | One gets a stored `422 INSUFFICIENT_FUNDS`. The CHECK is the backstop, and if it ever fires it's a bug | `ledger_check_violation_total` must stay 0 | One request at a time: `TransferPostingTest.refusesMoreThanTheAvailableMoney`. Backstop: `AccountConstraintsTest.customerCannotGoBelowZero`. Week 2: 50 threads debit one account |
 | L-F-13 | Expiry races a capture or a void | Exactly one wins: a conditional update on `status = 'ACTIVE'` | Hold state counts | Backstop: `OnceOnlyTest.holdIsCapturedAtMostOnce`. Week 4: race test |
 | L-F-14 | Capture of an expired hold | `409 HOLD_EXPIRED` | Counter | Week 4: hold tests |
 | L-F-15 | Kafka is down | Outbox rows pile up; the publisher keeps retrying; transfers are unaffected | `ledger_outbox_unpublished`, oldest-age gauge | Week 5: stop Kafka, post transfers, start Kafka, every event arrives once |
@@ -31,7 +32,7 @@ The metric names are the ones planned for week 6 (plan section 2.15). They don't
 | L-F-19 | Reconciliation finds drift | The run ends `DRIFT_FOUND`, with one exception row per finding, and an alert | `ledger_reconciliation_drift_accounts` > 0 | Week 4: corrupt a balance by hand, run reconciliation, expect that exact account |
 | L-F-20 | Blocked duplicates use up the connection pool | New requests wait at most 2 s for a connection, then fail fast | Hikari pending threads | Week 6: k6 duplicate storm |
 | L-F-21 | Zero, negative, huge or malformed amount | `400 INVALID_AMOUNT` before any database work | Counter | Week 1: boundary tests. Backstop: `JournalConstraintsTest.zeroAmountEntryIsRefused` |
-| L-F-22 | A request names another tenant's account | Treated exactly like a missing account: `404` | — | Week 1: `ACCOUNT_NOT_FOUND` for another tenant's id. Week 5: with real API keys |
+| L-F-22 | A request names another tenant's account | Treated exactly like a missing account: `404` | — | `TransferPostingTest.anotherTenantsAccountLooksExactlyLikeAMissingOne` (same code and same words as a missing id; the other tenant's data untouched). Week 1 (W1.3): the HTTP `404`. Week 5: with real API keys |
 | L-F-23 | App and database clocks disagree | Deadlines use the database's `clock_timestamp()` | — | Week 4: hold expiry decided by the database clock |
-| L-F-24 | An account is frozen while a request is in flight | PESSIMISTIC re-checks status after the lock; OPTIMISTIC's update requires `status = 'ACTIVE'`; SERIALIZABLE gets `40001` and the retry sees the new status. A freeze never bumps `version` | — | Week 2: freeze during a transfer, all three strategies (the test freezes with SQL; there's no freeze endpoint in v1) |
+| L-F-24 | An account is frozen while a request is in flight | PESSIMISTIC re-checks status after the lock; OPTIMISTIC's update requires `status = 'ACTIVE'`; SERIALIZABLE gets `40001` and the retry sees the new status. A freeze never bumps `version` | — | A frozen account at rest: `TransferPostingTest.refusesAFrozenAccount`. Week 2: freeze during a transfer, all three strategies (the test freezes with SQL; there's no freeze endpoint in v1) |
 | L-F-25 | An account row stays locked longer than `lock_timeout` | `55P03` after the key claim: roll back, retry with backoff, `503 TRY_AGAIN` after the last attempt, nothing stored | `ledger_lock_timeout_total{stage="account"}` | Week 1: hold the account lock from a second connection; the request ends in `503`, and the same key works once the lock is gone |

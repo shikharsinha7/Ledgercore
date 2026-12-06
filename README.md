@@ -5,8 +5,9 @@ concurrently, or interrupted by a crash in the middle of a write.
 
 [![ci](https://github.com/shikharsinha7/ledgercore/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/ledgercore/actions/workflows/ci.yml)
 
-**Status: under construction.** The database schema, its rules and their tests are done; the service that posts
-transfers is next. [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
+**Status: under construction.** The database schema and its tests are done, and so is the code that posts a transfer
+(row locks, journal entries, outbox event). Idempotency keys and the HTTP API come next.
+[docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
 
