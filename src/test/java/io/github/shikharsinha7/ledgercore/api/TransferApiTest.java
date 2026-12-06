@@ -32,6 +32,7 @@ class TransferApiTest {
 
     private Http http;
     private UUID tenant;
+    private long funding;
     private long alice;
     private long bob;
 
@@ -40,7 +41,7 @@ class TransferApiTest {
         http = new Http(port);
         LedgerFixtures ledger = new LedgerFixtures(Db.asOwner(postgres));
         tenant = ledger.newTenant();
-        long funding = ledger.newFunding(tenant);
+        funding = ledger.newFunding(tenant);
         alice = ledger.newCustomer(tenant);
         bob = ledger.newCustomer(tenant);
         assertThat(transfer(UUID.randomUUID().toString(), funding, alice, 1_000).status()).isEqualTo(201);
@@ -188,6 +189,22 @@ class TransferApiTest {
         assertProblem(response, 422, "INSUFFICIENT_FUNDS");
         assertThat(json.readTree(response.body()).get("detail").asString())
                 .isEqualTo("account " + alice + " has 1000 available; the transfer needs 1001");
+    }
+
+    /** A business rejection is stored with the key: the retry gets the same 422, even once the money is there. */
+    @Test
+    void aStoredRejectionIsReplayedWithItsStatusEvenAfterTheMoneyArrives() {
+        String key = UUID.randomUUID().toString();
+        Response first = transfer(key, alice, bob, 1_500);
+        assertProblem(first, 422, "INSUFFICIENT_FUNDS");
+
+        assertThat(transfer(UUID.randomUUID().toString(), funding, alice, 1_000).status()).isEqualTo(201);
+        Response retry = transfer(key, alice, bob, 1_500);
+
+        assertProblem(retry, 422, "INSUFFICIENT_FUNDS");
+        assertThat(retry.header("Idempotent-Replay")).contains("true");
+        assertThat(json.readTree(retry.body())).isEqualTo(json.readTree(first.body()));
+        assertThat(availableMinor(alice)).isEqualTo(2_000);
     }
 
     @Test

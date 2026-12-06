@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W1.3 (the HTTP API)   Last updated: 2026-12-06
+Project: LedgerCore   Step: W1.4 (stored and unstored outcomes); week 1 done   Last updated: 2026-12-06
 
 ## Checkpoint gates
 
@@ -28,8 +28,8 @@ Project: LedgerCore   Step: W1.3 (the HTTP API)   Last updated: 2026-12-06
 | W1.1 | `feat(posting): post balanced transfers with ordered row locks` | done |
 | W1.2 | `feat(idempotency): claim key in-transaction and replay stored responses` | done |
 | W1.3 | `feat(api): POST /v1/transfers with problem+json error mapping` | done |
-| W1.4 | `test(posting): rejections are stored, transient errors are not` | next |
-| W2 | concurrency tests, naive mutant, OPTIMISTIC, SERIALIZABLE | |
+| W1.4 | `test(posting): rejections are stored, transient errors are not` | done |
+| W2 | concurrency tests, naive mutant, OPTIMISTIC, SERIALIZABLE | next |
 | W3 | invariant suite, scarce funds, mutants, first DECISIONS; tag `v0.1-core` | |
 | W4 | holds, expiry sweeper, reversals, reconciliation | |
 | W5 | outbox, Kafka, webhooks, API-key auth, crash test | |
@@ -51,24 +51,26 @@ Project: LedgerCore   Step: W1.3 (the HTTP API)   Last updated: 2026-12-06
 | 2026-12-04 | GitHub Actions | CI run #4 (P5 commit) | green |
 | 2026-12-04 | GitHub Actions | CI run #5 (P6 commit) | green |
 | 2026-12-06 | Build sandbox | W1.1: `./mvnw verify` | 72 tests green |
-| 2026-12-06 | Build sandbox | W1.1: 10 code mutants (lock order, tenant filter, each business rule, outbox, kind, signs) | 10 of 10 caught |
+| 2026-12-06 | Build sandbox | W1.1: 10 code mutants (lock order, tenant condition in the lock query, each business rule, outbox, kind, signs) | 10 of 10 caught |
 | 2026-12-06 | Build sandbox | W1.2: `./mvnw verify` | 99 tests green |
 | 2026-12-06 | Build sandbox | W1.2: 13 code mutants (claim, hash check, claim timeout, stored answer, tenant in `read_key`, retry rules, budget, jitter, canonical JSON) | 13 of 13 caught, after one test was strengthened (jitter) |
 | 2026-12-06 | Build sandbox | W1.3: `./mvnw verify` | 169 tests green |
 | 2026-12-06 | Build sandbox | W1.3: 17 code mutants (tenant check, key checks, strict parsing, amount range, hash input, response headers and types, account endpoints) | 17 of 17 caught, after one test was fixed (duplicate key) |
 | 2026-12-06 | Build sandbox | W1.3: image build, `docker compose up`, the README's "Try it" steps with curl | deposit, transfer, replay, reused key and insufficient funds as documented; app connected as `ledger_app` |
+| 2026-12-06 | Build sandbox | W1.4: `./mvnw verify` | 181 tests green |
+| 2026-12-06 | Build sandbox | W1.4: 7 new code mutants, and the 40 from W1.1 to W1.3 again on the final week-1 code | 47 of 47 caught |
 
 ## This step
 
-Done:      The HTTP API. `POST /v1/transfers` (key required, strict JSON, one answer per result type),
-           `POST /v1/accounts` and `GET /v1/accounts/{id}`. Every error is `application/problem+json` with a `code`.
-           A temporary interceptor reads the tenant from `X-Tenant-Id`. Two decisions recorded in design.md section 6:
-           account creation takes no idempotency key (`external_ref` plays that role, `409 EXTERNAL_REF_TAKEN`), and
-           the tenant check is an interceptor, not a filter (a filter broke context startup in the tests).
-           `ops/dev-tenant.sql` and a "Try it" section in the README, for trying it by hand.
-           `spring-boot-starter-validation` removed from the pom: nothing uses Bean Validation.
-Next:      W1.4: tests that every business rejection is stored and replayed even after the state changes, and that
-           transient failures (injected 40001, statement timeout, a CHECK violation) are never stored.
+Done:      Tests only. Every business rejection (insufficient funds, not found, frozen, currency mismatch, same account)
+           is stored with its key and replayed, also after the state that caused it changed. Transient failures leave
+           nothing: a real 40001 raised after the claim is retried and only the successful attempt is kept; when
+           retries run out, nothing is stored and the key still works; a statement timeout is not retried; a CHECK
+           violation is a bug (not retried, not stored, a plain `500`). The failures are injected by a test-only
+           variant of the PESSIMISTIC strategy that makes PostgreSQL raise the real error inside the transaction.
+           Week 1 is complete: every acceptance item in plan section 2.17 has a test.
+Next:      Week 2: the concurrency tests (simultaneous duplicates, ping-pong, single-account contention), the
+           `NaiveStrategy` mutant, then the OPTIMISTIC and SERIALIZABLE strategies, run through the same posting tests.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
