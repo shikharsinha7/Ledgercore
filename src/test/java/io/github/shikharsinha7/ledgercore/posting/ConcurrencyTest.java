@@ -10,15 +10,20 @@ import io.github.shikharsinha7.ledgercore.posting.PostingResult.KeyReused;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Posted;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Rejected;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Replayed;
+import io.github.shikharsinha7.ledgercore.posting.PostingResult.TryAgain;
 import io.github.shikharsinha7.ledgercore.support.Concurrently;
 import io.github.shikharsinha7.ledgercore.support.CountingStrategy;
 import io.github.shikharsinha7.ledgercore.support.Db;
 import io.github.shikharsinha7.ledgercore.support.LedgerChecks;
 import io.github.shikharsinha7.ledgercore.support.LedgerFixtures;
+import io.github.shikharsinha7.ledgercore.support.Strategies;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.json.JsonMapper;
@@ -30,12 +35,23 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>The service here wraps the strategy in a {@link CountingStrategy}, so the tests can also say how many attempts it
  * took and whether any deadlock happened.
+ *
+ * <p>Runs once per strategy. They differ on a busy account: PESSIMISTIC makes transactions wait their turn, so every
+ * request succeeds on its first attempt; OPTIMISTIC throws away the attempts that lose a race and retries them, and a
+ * request that keeps losing gives up with TryAgain (503, nothing stored). So the exact counts are asserted for
+ * PESSIMISTIC, and for every strategy the test asserts what must always hold: no deadlock, no error, every request
+ * either posted or refused cleanly, and balances that match exactly what was posted.
  */
 @LedgerIntegrationTest
+@ParameterizedClass(name = "{0}")
+@EnumSource(Strategy.class)
 class ConcurrencyTest {
 
+    @Parameter
+    Strategy strategy;
+
     @Autowired
-    PessimisticStrategy pessimistic;
+    List<PostingStrategy> strategies;
 
     @Autowired
     RetryPolicy retryPolicy;
@@ -61,7 +77,7 @@ class ConcurrencyTest {
         Db owner = Db.asOwner(postgres);
         ledger = new LedgerFixtures(owner);
         checks = new LedgerChecks(owner);
-        counting = new CountingStrategy(pessimistic);
+        counting = new CountingStrategy(Strategies.find(strategies, strategy));
         transfers = new TransferService(counting, retryPolicy);
         tenant = ledger.newTenant();
         funding = ledger.newFunding(tenant);
@@ -121,8 +137,9 @@ class ConcurrencyTest {
 
     /**
      * L-F-8: 8 threads, half sending A→B and half B→A, 300 transfers each. Opposite directions on the same two rows is
-     * the classic deadlock; locking lowest id first makes it impossible. Expected: every transfer posts, on its first
-     * attempt, with no deadlock and no retry.
+     * the classic deadlock; touching the rows lowest id first makes it impossible, for every strategy. PESSIMISTIC:
+     * every transfer posts on its first attempt. OPTIMISTIC: many attempts conflict and are retried, and some
+     * requests give up; the balances must still match exactly the transfers that posted.
      */
     @Test
     void transfersBothWaysBetweenTwoAccountsNeverDeadlock() {
@@ -132,27 +149,40 @@ class ConcurrencyTest {
         List<int[]> perThread = Concurrently.run(8, thread -> {
             boolean aToB = thread < 4;
             int posted = 0;
+            int gaveUp = 0;
             for (int i = 0; i < 300 && counting.deadlocks.get() == 0; i++) {   // stop at the first deadlock: it has failed
                 PostingResult result = transfers.transfer(transfer(tenant, aToB ? a : b, aToB ? b : a, 7));
                 if (result instanceof Posted) {
                     posted++;
+                } else if (result instanceof TryAgain) {
+                    gaveUp++;
+                } else {
+                    throw new AssertionError("unexpected result " + result);
                 }
             }
-            return new int[] {posted};
+            return new int[] {posted, gaveUp};
         });
 
         assertThat(counting.deadlocks).as(counting.toString()).hasValue(0);
-        assertThat(perThread).allSatisfy(posted -> assertThat(posted[0]).isEqualTo(300));
-        assertThat(counting.attempts).as("no retries at all: " + counting).hasValue(2_400);
-        assertThat(ledger.balance(a)).isEqualTo(1_000_000);   // as many transfers went each way
-        assertThat(ledger.balance(b)).isEqualTo(1_000_000);
+        assertThat(counting.otherErrors).as(counting.toString()).hasValue(0);
+        assertThat(perThread).allSatisfy(t -> assertThat(t[0] + t[1]).isEqualTo(300));
+        long aToB = perThread.subList(0, 4).stream().mapToLong(t -> t[0]).sum();
+        long bToA = perThread.subList(4, 8).stream().mapToLong(t -> t[0]).sum();
+        assertThat(ledger.balance(a)).isEqualTo(1_000_000 - 7 * aToB + 7 * bToA);
+        assertThat(ledger.balance(b)).isEqualTo(1_000_000 + 7 * aToB - 7 * bToA);
         assertThat(checks.inconsistencies(tenant)).isEmpty();
+        if (strategy == Strategy.PESSIMISTIC) {
+            assertThat(aToB + bToA).as("every transfer posts").isEqualTo(2_400);
+            assertThat(counting.attempts).as("no retries at all: " + counting).hasValue(2_400);
+        }
+        System.out.printf("%s ping-pong: %d of 2400 posted; %s%n", strategy, aToB + bToA, counting);
     }
 
     /**
-     * L-INV-4 and L-F-12: 50 debits of 100 against a balance of 1,000, all at once. Exactly 10 succeed and 40 are
-     * refused with INSUFFICIENT_FUNDS. None ends in an error: the overdraft CHECK, the backstop, never fires, because
-     * the funds check runs on the locked row.
+     * L-INV-4 and L-F-12: 50 debits of 100 against a balance of 1,000, all at once. Exactly 10 succeed. None ends in an
+     * error: the overdraft CHECK, the backstop, never fires. PESSIMISTIC checks the funds on the locked row, so the
+     * other 40 are refused with INSUFFICIENT_FUNDS. OPTIMISTIC checks them in the guarded update; a request that keeps
+     * losing the race may give up with TryAgain instead of being refused.
      */
     @Test
     void fiftyDebitsAgainstOneBalanceExactlyTenSucceed() {
@@ -161,9 +191,14 @@ class ConcurrencyTest {
 
         List<PostingResult> results = Concurrently.run(50, thread -> transfers.transfer(transfer(tenant, alice, bob, 100)));
 
-        assertThat(only(results, Posted.class)).hasSize(10);
+        assertThat(only(results, Posted.class)).as(counting.toString()).hasSize(10);
         List<Rejected> refused = only(results, Rejected.class);
-        assertThat(refused).hasSize(40).allSatisfy(r -> assertThat(r.code()).isEqualTo(ErrorCode.INSUFFICIENT_FUNDS));
+        List<TryAgain> gaveUp = only(results, TryAgain.class);
+        assertThat(refused).allSatisfy(r -> assertThat(r.code()).isEqualTo(ErrorCode.INSUFFICIENT_FUNDS));
+        assertThat(refused.size() + gaveUp.size()).isEqualTo(40);
+        if (strategy == Strategy.PESSIMISTIC) {
+            assertThat(refused).hasSize(40);
+        }
         assertThat(counting.otherErrors).as("no CHECK violation or any other error: " + counting).hasValue(0);
         assertThat(ledger.balance(alice)).isZero();
         assertThat(ledger.balance(bob)).isEqualTo(1_000);

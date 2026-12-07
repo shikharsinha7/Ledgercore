@@ -42,7 +42,7 @@ public class NaiveStrategy extends PessimisticStrategy {
 
     /** Reads the accounts with no lock: the same query as lock_accounts, minus {@code FOR UPDATE}. */
     @Override
-    protected List<AccountRow> lockAccounts(TransferCommand command) {
+    protected List<AccountRow> loadAccounts(TransferCommand command) {
         return jdbc.sql("""
                         SELECT id, currency, allow_negative, balance_minor, held_minor, version, status
                         FROM accounts WHERE id = ANY(:ids) AND tenant_id = :tenant_id

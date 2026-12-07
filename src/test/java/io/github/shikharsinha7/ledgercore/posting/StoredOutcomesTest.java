@@ -267,7 +267,9 @@ class StoredOutcomesTest {
         private boolean skipFundsCheck;
 
         Variant() {
-            super(transactions, jdbc, keys, accounts, journal, outbox, json);
+            // qualified: inside this subclass, plain "transactions" and "accounts" mean the inherited fields
+            super(StoredOutcomesTest.this.transactions, jdbc, keys, StoredOutcomesTest.this.accounts, journal, outbox,
+                    json);
         }
 
         /** Makes PostgreSQL raise this error condition (a real SQLSTATE) after the claim, on the chosen attempts. */
@@ -297,9 +299,9 @@ class StoredOutcomesTest {
         }
 
         @Override
-        protected List<AccountRow> lockAccounts(TransferCommand command) {
+        protected List<AccountRow> loadAccounts(TransferCommand command) {
             beforeLocking.run(attempts.get());
-            return super.lockAccounts(command);
+            return super.loadAccounts(command);
         }
 
         @Override

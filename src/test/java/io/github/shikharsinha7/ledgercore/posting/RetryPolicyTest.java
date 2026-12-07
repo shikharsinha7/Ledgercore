@@ -48,6 +48,12 @@ class RetryPolicyTest {
     }
 
     @Test
+    void anOptimisticConflictIsRetriedLikeASerializationFailure() {
+        assertThat(policy.afterFailure(new OptimisticConflictException(7), 1, Duration.ZERO)).isEqualTo(RETRY);
+        assertThat(policy.afterFailure(new OptimisticConflictException(7), 8, Duration.ZERO)).isEqualTo(TRY_AGAIN_LATER);
+    }
+
+    @Test
     void aBugWithoutAnySqlStateFails() {
         assertThat(policy.afterFailure(new IllegalStateException("bug"), 1, Duration.ZERO)).isEqualTo(FAIL);
     }

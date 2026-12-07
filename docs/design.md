@@ -286,15 +286,26 @@ COMMIT                                   the deferred zero-sum and two-line trig
 
 | Strategy | Isolation | Read | Write | A conflict shows up as | Retried on |
 |---|---|---|---|---|---|
-| PESSIMISTIC | READ COMMITTED | `lock_accounts` (`FOR UPDATE`, ascending) | `post_line` | Waiting | Only a deadlock, which means a broken lock order |
+| PESSIMISTIC | READ COMMITTED | `lock_accounts` (`FOR UPDATE`, ascending) | `post_line` | Waiting | A deadlock, which would mean a broken lock order |
 | OPTIMISTIC | READ COMMITTED | `read_accounts`, no lock | `post_line_optimistic`: `version = :expected`, `status = 'ACTIVE'`, funds guard | 0 rows updated | Every 0-row result |
 | SERIALIZABLE | SERIALIZABLE | `read_accounts`, no lock | `post_line` | `40001` at a write or at commit | Every `40001` and `40P01` |
 | NAIVE (tests only) | READ COMMITTED | Plain read | Absolute balance computed in Java | A silent lost update | Never. It exists to fail |
 
+All three also retry a lock timeout on an account (`55P03`): an update waits for a row that another transaction
+is writing, whatever the strategy.
+
 The strategy is chosen with `ledger.strategy` (one per running app; Compose sets `LEDGER_STRATEGY`). The tests run
-every posting test against all three. Under SERIALIZABLE, a duplicate that overlaps the original makes
-`ON CONFLICT DO NOTHING` raise `40001` instead of returning 0 rows, so the retry's fresh snapshot is what turns it
-into a replay.
+every posting test against all three. In the code, `AbstractPostingStrategy` holds the one flow (claim, read, check,
+post, store the answer), and each strategy supplies three steps: its transaction (isolation level), `loadAccounts`
+and `applyLine`.
+
+Found in week 2, by removing the OPTIMISTIC update's `version = :expected` condition on purpose: the money stays right
+without it, because the update is relative and still re-checks `status` and funds itself. Only the attempt count
+showed the difference. What the version condition adds is protection for every other rule the code checked on the
+read (and for any rule added later), so it stays.
+
+Under SERIALIZABLE, a duplicate that overlaps the original makes `ON CONFLICT DO NOTHING` raise `40001`
+instead of returning 0 rows, so the retry's fresh snapshot is what turns it into a replay.
 
 **Holds.** Authorize locks the account, checks available funds, raises `held_minor` and inserts the hold. Capture
 reads the hold without a lock to learn its account, locks both accounts in ascending order, then flips the hold with

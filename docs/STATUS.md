@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W2.2 (the naive mutant)   Last updated: 2026-12-07
+Project: LedgerCore   Step: W2.3 (OPTIMISTIC)   Last updated: 2026-12-07
 
 ## Checkpoint gates
 
@@ -31,8 +31,8 @@ Project: LedgerCore   Step: W2.2 (the naive mutant)   Last updated: 2026-12-07
 | W1.4 | `test(posting): rejections are stored, transient errors are not` | done |
 | W2.1 | `test(concurrency): simultaneous duplicates, ping-pong and single-account debit tests` | done |
 | W2.2 | `test(mutants): add NaiveStrategy and show lost updates break reconciliation` | done |
-| W2.3 | `feat(posting): add OPTIMISTIC strategy with version guard and jittered retry` | next |
-| W2.4 | `feat(posting): add SERIALIZABLE strategy with 40001 retry` | |
+| W2.3 | `feat(posting): add OPTIMISTIC strategy with version guard and jittered retry` | done |
+| W2.4 | `feat(posting): add SERIALIZABLE strategy with 40001 retry` | next |
 | W3 | invariant suite, scarce funds, mutants, first DECISIONS; tag `v0.1-core` | |
 | W4 | holds, expiry sweeper, reversals, reconciliation | |
 | W5 | outbox, Kafka, webhooks, API-key auth, crash test | |
@@ -66,17 +66,21 @@ Project: LedgerCore   Step: W2.2 (the naive mutant)   Last updated: 2026-12-07
 | 2026-12-07 | Build sandbox | W2.1: `ConcurrencyTest` 4 times in a row | green every time, 16–29 s |
 | 2026-12-07 | Build sandbox | W2.1: 5 code mutants (lock in request order, no row lock, no key claim, no hash check, no funds check) | 5 of 5 caught |
 | 2026-12-07 | Build sandbox | W2.2: `NaiveStrategyTest` 3 times | PESSIMISTIC consistent every time; NAIVE about 2,700 inconsistencies each time, customer total 400,572 / 399,823 / 398,584 instead of 400,000 |
+| 2026-12-07 | Build sandbox | W2.3: `./mvnw verify` | 218 tests green |
+| 2026-12-07 | Build sandbox | W2.3: `ConcurrencyTest` and `OptimisticStrategyTest` 5 more times | green every time. Ping-pong under OPTIMISTIC (sandbox, 2 vCPU): 2,333 to 2,338 of 2,400 posted, 1,412 to 1,666 conflicts; the rest gave up with `TryAgain` |
+| 2026-12-07 | Build sandbox | W2.3: 7 code mutants (version guard, status guard, funds guard, conflict not retried, reads with locks, conflict ignored, strategy setting ignored) | 6 of 7 caught; the funds guard survives as expected, being a second guard behind the version check |
 
 ## This step
 
-Done:      `mutants/NaiveStrategy`, the classic wallet bug kept as a control: it reads balances without locking them
-           and writes back an absolute balance computed in Java. `NaiveStrategyTest` runs the same load (8 threads,
-           1,600 transfers among 4 accounts) through PESSIMISTIC and through the naive one: PESSIMISTIC stays
-           consistent; the naive one loses updates, and reconciliation reports balances that differ from their
-           journal and broken `balance_after` chains, though every request was answered 201. To make the mutant
-           possible, `PessimisticStrategy` exposes one more step, `applyLine`, as a protected method.
-Next:      W2.3: the OPTIMISTIC strategy (version-guarded update, retried on conflict) and the posting tests run for
-           both strategies.
+Done:      OPTIMISTIC. The shared flow moved into `AbstractPostingStrategy`; PESSIMISTIC and OPTIMISTIC each supply
+           their transaction, how they read the accounts and how they change a balance. OPTIMISTIC reads without
+           locks and updates only if the account's version is unchanged, it is still ACTIVE and the funds still
+           cover a debit; otherwise `OptimisticConflictException`, rolled back and retried like a serialization
+           failure. `ledger.strategy` (env `LEDGER_STRATEGY`, default PESSIMISTIC) picks the strategy the app runs.
+           `TransferPostingTest`, `IdempotencyTest` and `ConcurrencyTest` now run once per strategy
+           (`@ParameterizedClass`). `OptimisticStrategyTest` changes an account between the read and the write: a
+           transfer elsewhere (retried, posted), a freeze (refused on the retry), money spent (refused on the retry).
+Next:      W2.4: SERIALIZABLE, run through the same tests.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL

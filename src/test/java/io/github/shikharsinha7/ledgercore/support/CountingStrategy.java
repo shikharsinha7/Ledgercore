@@ -1,9 +1,11 @@
 package io.github.shikharsinha7.ledgercore.support;
 
 import io.github.shikharsinha7.ledgercore.posting.KeyInFlightException;
+import io.github.shikharsinha7.ledgercore.posting.OptimisticConflictException;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult;
 import io.github.shikharsinha7.ledgercore.posting.PostingStrategy;
 import io.github.shikharsinha7.ledgercore.posting.SqlState;
+import io.github.shikharsinha7.ledgercore.posting.Strategy;
 import io.github.shikharsinha7.ledgercore.posting.TransferCommand;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -22,6 +24,8 @@ public final class CountingStrategy implements PostingStrategy {
     public final AtomicInteger deadlocks = new AtomicInteger();
     /** Lock timeouts after the key claim (on an account). */
     public final AtomicInteger lockTimeouts = new AtomicInteger();
+    /** OPTIMISTIC updates that found the account changed since it was read. */
+    public final AtomicInteger optimisticConflicts = new AtomicInteger();
     /** Lock timeouts on the key claim itself: a duplicate was still running. */
     public final AtomicInteger keyInFlight = new AtomicInteger();
     /** Any other exception: in a correct strategy this stays at zero. */
@@ -32,12 +36,20 @@ public final class CountingStrategy implements PostingStrategy {
     }
 
     @Override
+    public Strategy kind() {
+        return delegate.kind();
+    }
+
+    @Override
     public PostingResult postOnce(TransferCommand command) {
         attempts.incrementAndGet();
         try {
             return delegate.postOnce(command);
         } catch (KeyInFlightException e) {
             keyInFlight.incrementAndGet();
+            throw e;
+        } catch (OptimisticConflictException e) {
+            optimisticConflicts.incrementAndGet();
             throw e;
         } catch (RuntimeException e) {
             String sqlState = SqlState.of(e).orElse("");
@@ -53,7 +65,8 @@ public final class CountingStrategy implements PostingStrategy {
 
     @Override
     public String toString() {
-        return "attempts=" + attempts + " serializationFailures=" + serializationFailures + " deadlocks=" + deadlocks
+        return kind() + ": attempts=" + attempts + " optimisticConflicts=" + optimisticConflicts
+                + " serializationFailures=" + serializationFailures + " deadlocks=" + deadlocks
                 + " lockTimeouts=" + lockTimeouts + " keyInFlight=" + keyInFlight + " otherErrors=" + otherErrors;
     }
 }

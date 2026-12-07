@@ -15,6 +15,10 @@ import io.github.shikharsinha7.ledgercore.support.TransferCommands;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
+import io.github.shikharsinha7.ledgercore.support.Strategies;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -27,12 +31,24 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>Balances come from real postings: money enters through the tenant's FUNDING account, a system account allowed
  * to go negative. Alice's account is created before Bob's, so it has the lower id.
+ *
+ * <p>Runs once per strategy: what a transfer writes and refuses doesn't depend on how it handles concurrency.
  */
 @LedgerIntegrationTest
+@ParameterizedClass(name = "{0}")
+@EnumSource(Strategy.class)
 class TransferPostingTest {
 
+    @Parameter
+    Strategy strategy;
+
     @Autowired
-    TransferService transfers;
+    List<PostingStrategy> strategies;
+
+    @Autowired
+    RetryPolicy retryPolicy;
+
+    private TransferService transfers;
 
     @Autowired
     PostgreSQLContainer postgres;
@@ -50,6 +66,7 @@ class TransferPostingTest {
 
     @BeforeEach
     void aliceHasAThousand() {
+        transfers = new TransferService(Strategies.find(strategies, strategy), retryPolicy);
         owner = Db.asOwner(postgres);
         ledger = new LedgerFixtures(owner);
         checks = new LedgerChecks(owner);

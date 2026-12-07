@@ -11,7 +11,9 @@ Rules for this file:
 - Every enforcement in the database was also seen failing once: the rule was removed and its test went red. The 24
   schema mutants and their results are listed in `docs/STATUS.md` (step P5).
 
-Test classes are in `src/test/java/io/github/shikharsinha7/ledgercore/`, under `schema/`, `posting/`, `idempotency/`, `api/` and `mutants/`. Several
+Test classes are in `src/test/java/io/github/shikharsinha7/ledgercore/`, under `schema/`, `posting/`, `idempotency/`, `api/` and `mutants/`.
+`TransferPostingTest`, `IdempotencyTest` and `ConcurrencyTest` run once per strategy (PESSIMISTIC, OPTIMISTIC), so a
+row naming them is tested for each. Several
 posting tests end with `LedgerChecks`, which runs the reconciliation queries (balance against journal, sequence,
 version, `balance_after` chain, zero-sum, one event per transaction) over that test's tenant.
 

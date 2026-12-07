@@ -20,6 +20,7 @@ import io.github.shikharsinha7.ledgercore.support.LedgerChecks.Snapshot;
 import io.github.shikharsinha7.ledgercore.support.LedgerFixtures;
 import io.github.shikharsinha7.ledgercore.support.LockWaits;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -28,6 +29,13 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import io.github.shikharsinha7.ledgercore.posting.PostingStrategy;
+import io.github.shikharsinha7.ledgercore.posting.RetryPolicy;
+import io.github.shikharsinha7.ledgercore.posting.Strategy;
+import io.github.shikharsinha7.ledgercore.support.Strategies;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
@@ -37,12 +45,25 @@ import tools.jackson.databind.json.JsonMapper;
  * One idempotency key, at most one effect, always the same answer (L-INV-5 and L-INV-6). Two of these tests hold a
  * lock from another connection to put a request in a precise situation: a duplicate still running, or an account
  * locked by someone else. Those take 2 and 4 seconds, because they wait out the real {@code lock_timeout}.
+ *
+ * <p>Runs once per strategy: every strategy claims the key the same way, and an account locked by someone else
+ * stops each of them (PESSIMISTIC at its {@code FOR UPDATE}, the others at their {@code UPDATE}).
  */
 @LedgerIntegrationTest
+@ParameterizedClass(name = "{0}")
+@EnumSource(Strategy.class)
 class IdempotencyTest {
 
+    @Parameter
+    Strategy strategy;
+
     @Autowired
-    TransferService transfers;
+    List<PostingStrategy> strategies;
+
+    @Autowired
+    RetryPolicy retryPolicy;
+
+    private TransferService transfers;
 
     @Autowired
     PostgreSQLContainer postgres;
@@ -60,6 +81,7 @@ class IdempotencyTest {
 
     @BeforeEach
     void aliceHasAThousand() {
+        transfers = new TransferService(Strategies.find(strategies, strategy), retryPolicy);
         owner = Db.asOwner(postgres);
         ledger = new LedgerFixtures(owner);
         checks = new LedgerChecks(owner);

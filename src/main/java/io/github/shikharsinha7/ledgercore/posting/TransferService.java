@@ -4,9 +4,12 @@ import io.github.shikharsinha7.ledgercore.posting.PostingResult.Busy;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.TryAgain;
 import io.github.shikharsinha7.ledgercore.posting.RetryPolicy.Decision;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /**
@@ -16,6 +19,8 @@ import org.springframework.stereotype.Service;
  * The retry loop is here, outside the transaction, on purpose: a failed transaction in PostgreSQL can't continue (every
  * statement after an error fails until ROLLBACK), so the only correct retry is a fresh transaction from the top, key
  * claim included. {@link RetryPolicy} decides which failures to retry and how long to wait.
+ *
+ * <p>The strategy is chosen once, at startup, from {@code ledger.strategy} (default PESSIMISTIC).
  */
 @Service
 public class TransferService {
@@ -25,6 +30,16 @@ public class TransferService {
     private final PostingStrategy strategy;
     private final RetryPolicy retryPolicy;
 
+    /** The service the app runs: every strategy is a bean, and {@code ledger.strategy} says which one to use. */
+    @Autowired
+    public TransferService(List<PostingStrategy> strategies, RetryPolicy retryPolicy,
+                           @Value("${ledger.strategy:PESSIMISTIC}") Strategy configured) {
+        this(strategies.stream().filter(s -> s.kind() == configured).findFirst()
+                .orElseThrow(() -> new IllegalStateException("no posting strategy " + configured)), retryPolicy);
+        log.info("posting strategy: {}", configured);
+    }
+
+    /** A service on one given strategy: for tests, which run every strategy in one application. */
     public TransferService(PostingStrategy strategy, RetryPolicy retryPolicy) {
         this.strategy = strategy;
         this.retryPolicy = retryPolicy;

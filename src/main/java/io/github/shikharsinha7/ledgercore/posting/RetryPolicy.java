@@ -11,9 +11,10 @@ import org.springframework.transaction.CannotCreateTransactionException;
  *
  * <p>Three answers:
  * <ul>
- *   <li><b>RETRY</b>: a serialization failure (40001), a deadlock (40P01) or a lock wait that timed out (55P03). They
- *       say nothing about the request, only about other transactions at that moment, and their transaction has
- *       rolled back completely, so a brand-new attempt may well succeed. At most 8 attempts, and no new attempt
+ *   <li><b>RETRY</b>: a serialization failure (40001), a deadlock (40P01), a lock wait that timed out (55P03), or an
+ *       OPTIMISTIC update that found the account changed ({@link OptimisticConflictException}). They say nothing
+ *       about the request, only about other transactions at that moment, and their transaction has rolled back
+ *       completely, so a brand-new attempt may well succeed. At most 8 attempts, and no new attempt
  *       starts once 3 seconds have passed since the first one began.</li>
  *   <li><b>TRY_AGAIN_LATER</b>: the retries ran out, a statement passed {@code statement_timeout} (57014), or no
  *       connection could be had (class 08, or the pool had none free). The client gets {@code 503} and should retry
@@ -60,7 +61,7 @@ public class RetryPolicy {
      */
     public Decision afterFailure(Throwable failure, int attemptsMade, Duration elapsed) {
         String sqlState = SqlState.of(failure).orElse("");
-        if (RETRYABLE.contains(sqlState)) {
+        if (RETRYABLE.contains(sqlState) || failure instanceof OptimisticConflictException) {
             boolean mayStartAnother = attemptsMade < maxAttempts && elapsed.compareTo(budget) < 0;
             return mayStartAnother ? Decision.RETRY : Decision.TRY_AGAIN_LATER;
         }

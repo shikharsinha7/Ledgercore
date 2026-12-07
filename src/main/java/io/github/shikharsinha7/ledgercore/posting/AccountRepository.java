@@ -42,6 +42,44 @@ public class AccountRepository {
     }
 
     /**
+     * {@code read_accounts}: the same rows as {@link #lockInIdOrder}, read without locking them (OPTIMISTIC). One
+     * statement, so the two rows are a consistent picture of one moment, but nothing stops them changing right after.
+     */
+    public List<AccountRow> read(UUID tenantId, Collection<Long> ids) {
+        return jdbc.sql("""
+                        SELECT id, currency, allow_negative, balance_minor, held_minor, version, status
+                        FROM accounts WHERE id = ANY(:ids) AND tenant_id = :tenant_id
+                        ORDER BY id
+                        """)
+                .param("ids", ids.toArray(Long[]::new))
+                .param("tenant_id", tenantId)
+                .query(AccountRow.class)
+                .list();
+    }
+
+    /**
+     * {@code post_line_optimistic}: {@link #postLine}, but only if the account is exactly as it was read: the same
+     * {@code version}, still ACTIVE, and (for a debit) still enough available money. Empty when any of that changed.
+     *
+     * <p>{@code status} is guarded here because a freeze must not bump {@code version}: version is the entry sequence,
+     * and a bump without an entry would leave a gap. The funds condition is a second guard, like the CHECK constraint:
+     * with the version unchanged the balance is the one the rules already checked.
+     */
+    public Optional<BalanceChange> postLineIfUnchanged(long accountId, long delta, long expectedVersion) {
+        return jdbc.sql("""
+                        UPDATE accounts SET balance_minor = balance_minor + :delta, version = version + 1
+                        WHERE id = :account_id AND version = :expected_version AND status = 'ACTIVE'
+                          AND (:delta >= 0 OR allow_negative OR balance_minor - held_minor >= -:delta)
+                        RETURNING balance_minor, version
+                        """)
+                .param("delta", delta)
+                .param("account_id", accountId)
+                .param("expected_version", expectedVersion)
+                .query(BalanceChange.class)
+                .optional();
+    }
+
+    /**
      * {@code post_line}: adds {@code delta} to the balance and bumps {@code version}, which is also the account's entry
      * sequence. Relative ({@code balance_minor + :delta}), never a value computed in Java, so the database applies the
      * change to whatever the balance is at that moment. The no-overdraft CHECK is the backstop if the funds check in
