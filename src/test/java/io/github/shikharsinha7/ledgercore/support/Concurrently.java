@@ -1,5 +1,6 @@
 package io.github.shikharsinha7.ledgercore.support;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CyclicBarrier;
@@ -25,6 +26,11 @@ public final class Concurrently {
      * outcome (a business refusal is a result, not an exception).
      */
     public static <T> List<T> run(int threads, IntFunction<T> task) {
+        return run(threads, Duration.ofSeconds(60), task);
+    }
+
+    /** The same, for longer runs: waits up to {@code timeout} for the threads to finish. */
+    public static <T> List<T> run(int threads, Duration timeout, IntFunction<T> task) {
         CyclicBarrier startTogether = new CyclicBarrier(threads);
         ExecutorService executor = Executors.newFixedThreadPool(threads);
         try {
@@ -40,7 +46,7 @@ public final class Concurrently {
             AssertionError failures = null;
             for (Future<T> future : futures) {
                 try {
-                    results.add(future.get(60, TimeUnit.SECONDS));
+                    results.add(future.get(timeout.toMillis(), TimeUnit.MILLISECONDS));
                 } catch (Exception e) {
                     if (failures == null) {
                         failures = new AssertionError("a thread threw instead of returning a result");

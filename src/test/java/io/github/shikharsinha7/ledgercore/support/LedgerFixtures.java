@@ -40,6 +40,18 @@ public final class LedgerFixtures {
                 .single();
     }
 
+    /** {@code count} customer accounts in INR, in one statement. Returns their ids, lowest first. */
+    public List<Long> newCustomers(UUID tenant, int count) {
+        return owner.jdbc()
+                .sql("""
+                        INSERT INTO accounts (tenant_id, currency, allow_negative)
+                        SELECT :tenant, :currency, false FROM generate_series(1, :count)
+                        RETURNING id
+                        """)
+                .param("tenant", tenant).param("currency", INR).param("count", count)
+                .query(Long.class).list().stream().sorted().toList();
+    }
+
     /** A customer account in INR: may never go below zero. */
     public long newCustomer(UUID tenant) {
         return newAccount(tenant, INR, false);
@@ -156,8 +168,12 @@ public final class LedgerFixtures {
     // ----- building blocks, also used directly by tests that write a transaction step by step -----
 
     public static void insertTransaction(JdbcClient tx, UUID id, UUID tenant, String kind) {
-        tx.sql("INSERT INTO transactions (id, tenant_id, kind) VALUES (:id, :tenant, :kind)")
-                .param("id", id).param("tenant", tenant).param("kind", kind)
+        insertTransaction(tx, id, tenant, kind, null);
+    }
+
+    public static void insertTransaction(JdbcClient tx, UUID id, UUID tenant, String kind, String description) {
+        tx.sql("INSERT INTO transactions (id, tenant_id, kind, description) VALUES (:id, :tenant, :kind, :description)")
+                .param("id", id).param("tenant", tenant).param("kind", kind).param("description", description)
                 .update();
     }
 

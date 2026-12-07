@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W2.4 (SERIALIZABLE); week 2 done   Last updated: 2026-12-07
+Project: LedgerCore   Step: W3.1 (randomized invariant suite)   Last updated: 2026-12-07
 
 ## Checkpoint gates
 
@@ -33,7 +33,10 @@ Project: LedgerCore   Step: W2.4 (SERIALIZABLE); week 2 done   Last updated: 202
 | W2.2 | `test(mutants): add NaiveStrategy and show lost updates break reconciliation` | done |
 | W2.3 | `feat(posting): add OPTIMISTIC strategy with version guard and jittered retry` | done |
 | W2.4 | `feat(posting): add SERIALIZABLE strategy with 40001 retry` | done |
-| W3 | invariant suite, scarce funds, mutants, first DECISIONS; tag `v0.1-core` | next |
+| W3.1 | `test(invariants): randomized concurrent suite with seed reporting and snapshot checker` | done |
+| W3.2 | `test(invariants): scarce-funds profile and outcome assertions` | next |
+| W3.3 | `test(mutants): no-lock, unordered-lock, no-idempotency and no-outbox mutants must fail the suite` | |
+| W3.4 | `docs: first DECISIONS entries and README skeleton`, then tag `v0.1-core` | |
 | W4 | holds, expiry sweeper, reversals, reconciliation | |
 | W5 | outbox, Kafka, webhooks, API-key auth, crash test | |
 | W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | |
@@ -74,19 +77,24 @@ Project: LedgerCore   Step: W2.4 (SERIALIZABLE); week 2 done   Last updated: 202
 | 2026-12-07 | Build sandbox | W2.4: 5 code mutants (READ COMMITTED, 40001 not retried, wrong kind, REPEATABLE READ, no lock under the freeze test) | 4 of 5 caught; REPEATABLE READ survives, as predicted: for this transaction it behaves like SERIALIZABLE (design.md section 7) |
 | 2026-12-07 | Build sandbox | W2.4: image build, then `docker compose up` once with each `LEDGER_STRATEGY`; deposit, transfer and replay with curl | each run logged its strategy; 201, 201, then 201 with `Idempotent-Replay: true`; balance 700 each time |
 | 2026-12-07 | Build sandbox | Weeks 1 and 2: every code mutant again on the final W2.4 code (the 64 from W1.1 to W2.4, plus one for the new plain read's tenant condition) | 63 of 65 caught; the 2 survivors are the two predicted ones (OPTIMISTIC's funds guard, REPEATABLE READ) |
+| 2026-12-07 | GitHub | W2.1 to W2.4 pushed; `main` compared with the W2.4 snapshot | identical |
+| 2026-12-07 | Build sandbox | W3.1: `./mvnw verify` | 264 tests green |
+| 2026-12-07 | Build sandbox | W3.1: `InvariantSuiteTest` 3 more times (6 runs each: 3 strategies × uniform and hot, 10,000 requests, a new seed each run) | green every time: 18 runs, no problems. Sandbox, not a benchmark: PESSIMISTIC never retried; under hot traffic about 900 to 1,000 of 10,000 requests gave up with `TRY_AGAIN` under OPTIMISTIC and about 1,900 under SERIALIZABLE; SERIALIZABLE on uniform traffic, 39 to 565 (design.md, section 7) |
+| 2026-12-07 | Build sandbox | W3.1: `InvariantSuiteTest` with `-Dinvariant.operations=500 -Dinvariant.seed=42 -Dinvariant.threads=32` | the settings reach the tests (each run printed seed 42, 500 requests, 32 threads); green |
 
 ## This step
 
-Done:      SERIALIZABLE: plain reads and relative updates at SERIALIZABLE isolation; PostgreSQL aborts a conflicting
-           transaction with 40001 and the whole attempt is retried. Every posting, idempotency and concurrency test
-           now runs for all three strategies. `SerializableStrategyTest` shows the 40001 really happens (counted): a
-           duplicate overlapping the original (40001, then a replay), a change after the snapshot (40001, then
-           posted), a freeze after the snapshot (40001, then refused). `PessimisticStrategyTest`: a freeze arriving
-           while a transfer holds the locks waits, then applies. Week 2 is complete: the naive control breaks
-           reconciliation, and the three real strategies pass the concurrency tests.
-Next:      Week 3: the randomized concurrent invariant suite (both load profiles, outcome assertions), the remaining
-           mutants, first DECISIONS entries, tag `v0.1-core`.
+Done:      The randomized invariant suite. Each run makes a fresh tenant with funded customers, draws 10,000
+           requests from one seed (15% exact repeats of a recent request, 3% a recent key with another amount, 1% to
+           the same account), sends them from 24 threads at once through the real retry loop, then runs every
+           invariant check in one `REPEATABLE READ READ ONLY` snapshot and compares the customer total. Each strategy
+           runs it under uniform traffic and with half the traffic on one hot account. The seed is printed, and
+           `-Dinvariant.seed`, `-Dinvariant.operations` and `-Dinvariant.threads` change a run. `InvariantChecker`
+           has one method per checkable invariant; `InvariantCheckerTest` shows each one firing. A nightly workflow
+           runs the suite at 200,000 requests per run.
+Next:      W3.2: the scarce-funds profile, and assertions on what each request got back (only the allowed outcomes,
+           every replay equal to its original, zero deadlocks).
 Blocked:   Nothing.
-Not run yet: CI for this commit.
+Not run yet: CI for this commit, and the nightly workflow.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
            crash variant, webhooks on TaskRelay). The k6 scripts stay, because the benchmark table needs them.

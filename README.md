@@ -7,7 +7,8 @@ concurrently, or interrupted by a crash in the middle of a write.
 
 **Status: under construction.** Transfers work end to end over HTTP: row locks, journal entries, an outbox event,
 idempotency keys with replay, and retries, under three concurrency strategies (row locks, version checks,
-SERIALIZABLE). Next comes the randomized concurrent test suite.
+SERIALIZABLE). After randomized concurrent runs of 10,000 requests, with retries and reused keys mixed in, every
+invariant is checked under each strategy. Next: a scarce-funds load and checks on what each request got back.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).

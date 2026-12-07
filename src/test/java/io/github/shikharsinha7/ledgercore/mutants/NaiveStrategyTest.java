@@ -107,8 +107,8 @@ class NaiveStrategyTest {
         List<String> found = checks.inconsistencies(tenant);
         assertThat(found)
                 .as("the naive strategy came out clean, so this load is too gentle to prove anything")
-                .anySatisfy(problem -> assertThat(problem).startsWith("balance differs from journal"))
-                .anySatisfy(problem -> assertThat(problem).startsWith("balance_after chain broken"));
+                .anySatisfy(problem -> assertThat(problem).startsWith("L-INV-3: balance differs from journal"))
+                .anySatisfy(problem -> assertThat(problem).startsWith("L-INV-8: balance_after chain broken"));
         // The entries still sum to zero, so the money in the journal is right; the stored balances are not.
         System.out.printf("naive: customer total %d instead of %d; %d inconsistencies, first: %s%n",
                 customerTotal(), ACCOUNTS * START_BALANCE, found.size(), found.getFirst());

@@ -65,6 +65,17 @@ public final class Db {
         }, false);
     }
 
+    /**
+     * Runs the work in one {@code REPEATABLE READ READ ONLY} transaction: every statement sees the database as it was at
+     * the first one, and nothing can be written. For checks that must look at one consistent moment.
+     */
+    public <T> T readOnlySnapshot(Function<JdbcClient, T> work) {
+        return run(jdbc -> {
+            jdbc.sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").update();
+            return work.apply(jdbc);
+        }, false);
+    }
+
     private <T> T run(Function<JdbcClient, T> work, boolean commit) {
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);

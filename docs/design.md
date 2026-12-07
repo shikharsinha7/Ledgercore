@@ -310,6 +310,16 @@ aborts the second of two transactions that update the same row. SERIALIZABLE wou
 it doesn't write, such as a daily limit computed from today's entries: two transfers could each pass that check and
 together break it (write skew). The strategy stays SERIALIZABLE, which keeps it correct if such a rule is added.
 
+Found in week 3, from the randomized suite: SERIALIZABLE had a serialization failure for about every request even on
+uniform traffic over 200 accounts, where conflicts should be rare. The likely cause is the query plan, not the
+strategy. In a fresh database with 200 accounts, PostgreSQL reads the two accounts with a sequential scan, and under
+SERIALIZABLE that read took a predicate lock on the whole table (`pg_locks` showed a `relation`-level `SIReadLock` on
+`accounts`). Then every transfer has "read" every account, and any two running at once conflict. PostgreSQL's
+documentation on serializable isolation describes this: a sequential scan always needs a relation-level predicate
+lock. With many accounts the planner uses the primary-key index, and the locks are per row. Money is right either
+way; what changes is how many requests end in `503`. To decide in week 6, before benchmarking: accept and explain it,
+or steer the read to the index.
+
 Under SERIALIZABLE, a duplicate that overlaps the original makes `ON CONFLICT DO NOTHING` raise `40001`
 instead of returning 0 rows, so the retry's fresh snapshot is what turns it into a replay.
 
