@@ -9,7 +9,8 @@ concurrently, or interrupted by a crash in the middle of a write.
 idempotency keys with replay, and retries, under three concurrency strategies (row locks, version checks,
 SERIALIZABLE). After randomized concurrent runs of 10,000 requests, with retries and reused keys mixed in, every
 invariant is checked under each strategy, and so is every answer a client got back, including with money too
-scarce for all requests to succeed. Next: deliberately broken strategies that the suite must catch.
+scarce for all requests to succeed. Five deliberately broken strategies (no lock, locks out of order, no
+idempotency, no outbox event, a read-modify-write) each fail that suite, for the reason predicted.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).

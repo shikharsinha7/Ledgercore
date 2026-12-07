@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W3.2 (scarce funds, outcome assertions)   Last updated: 2026-12-07
+Project: LedgerCore   Step: W3.3 (mutants fail the suite)   Last updated: 2026-12-07
 
 ## Checkpoint gates
 
@@ -8,7 +8,7 @@ Project: LedgerCore   Step: W3.2 (scarce funds, outcome assertions)   Last updat
 - [x] Schema and constraint tests green on CI
 - [ ] Core path implemented (code written with Claude; reviewed and committed by me)
 - [ ] Invariant suite green on CI
-- [ ] Mutation checks: 0 of 5 mutants killed
+- [x] Mutation checks: 5 of 5 mutants killed by the suite, each for the predicted reason (`MutantSuiteTest`; build sandbox, CI to confirm)
 - [ ] Crash test (`kill -9`) green
 - [ ] Benchmark table filled with my own laptop runs (date, config)
 - [ ] README + diagram + failure table + DECISIONS.md + SCALING.md
@@ -35,8 +35,8 @@ Project: LedgerCore   Step: W3.2 (scarce funds, outcome assertions)   Last updat
 | W2.4 | `feat(posting): add SERIALIZABLE strategy with 40001 retry` | done |
 | W3.1 | `test(invariants): randomized concurrent suite with seed reporting and snapshot checker` | done |
 | W3.2 | `test(invariants): scarce-funds profile and outcome assertions` | done |
-| W3.3 | `test(mutants): no-lock, unordered-lock, no-idempotency and no-outbox mutants must fail the suite` | next |
-| W3.4 | `docs: first DECISIONS entries and README skeleton`, then tag `v0.1-core` | |
+| W3.3 | `test(mutants): no-lock, unordered-lock, no-idempotency and no-outbox mutants must fail the suite` | done |
+| W3.4 | `docs: first DECISIONS entries and README skeleton`, then tag `v0.1-core` | next |
 | W4 | holds, expiry sweeper, reversals, reconciliation | |
 | W5 | outbox, Kafka, webhooks, API-key auth, crash test | |
 | W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | |
@@ -84,17 +84,18 @@ Project: LedgerCore   Step: W3.2 (scarce funds, outcome assertions)   Last updat
 | 2026-12-07 | Build sandbox | W3.2: `./mvnw verify` | 267 tests green |
 | 2026-12-07 | Build sandbox | W3.2: `InvariantSuiteTest` on its own as well (9 runs: 3 strategies × uniform, hot and scarce) | clean. Sandbox, not a benchmark: under scarce funds 1,358 to 1,958 of 10,000 requests were refused `INSUFFICIENT_FUNDS`; no `REQUEST_IN_PROGRESS` and no deadlock in any run |
 | 2026-12-07 | Build sandbox | W3.2: 15 code mutants from weeks 1 and 2 against `InvariantSuiteTest` alone (3,000 requests per run), to see what the suite catches by itself | 12 of 15 caught. The 3 survivors are the 3 predicted: OPTIMISTIC without its version guard (the money doesn't depend on it), without its funds guard (until holds exist), and REPEATABLE READ for SERIALIZABLE |
+| 2026-12-07 | Build sandbox | W3.3: `./mvnw verify` | 272 tests green |
+| 2026-12-07 | Build sandbox | W3.3: `MutantSuiteTest` (the five mutants through the suite, 10,000 requests per run) | 5 of 5 fail the suite, each for the predicted reason. Sandbox, one run each: NAIVE 1,804 problems, balances against the journal and `balance_after` chains among them; NoLock 488 of 10,000 requests ended in `CHECK_VIOLATION` under scarce funds and nothing else was wrong, and with plenty of money 0 problems; UnorderedLock 211 deadlocks under hot traffic and nothing else; NoIdempotency 4,794 problems, none about the money; NoOutbox 8,095 missing events, one per posting |
 
 ## This step
 
-Done:      The scarce-funds profile (10 customers with 1,000 each, amounts up to 400, half the traffic on one
-           account), and checks on what each request got back. A run now fails if any request got an answer a client
-           must never get (a CHECK violation or any other database error), if a key's answers disagree (more than one
-           request answered as new, a replay that differs from the original's answer, a "key reused" for the same
-           request, a transaction count that doesn't match), or if anything deadlocked. `REQUEST_IN_PROGRESS` is
-           allowed beside the plan's list: it is the documented 409 for a copy that waited past the lock timeout.
-Next:      W3.3: the NoLock, UnorderedLock, NoIdempotency and NoOutbox mutants, each of which the suite must catch
-           for the predicted reason.
+Done:      The plan's five mutants, each sent through the randomized suite (`MutantSuiteTest`). Each fails it for the
+           predicted reason, and where the money is predicted to stay right, that is asserted too. NAIVE breaks
+           balances and chains. NoLock ends requests in CHECK violations under scarce funds, and nothing else sees it;
+           with plenty of money it passes, which is why the scarce profile exists. UnorderedLock deadlocks under the
+           hot profile while the money stays right. NoIdempotency posts keys twice, and no money invariant notices.
+           NoOutbox loses one event per posting.
+Next:      W3.4: the first DECISIONS entries and the README skeleton, then the `v0.1-core` tag.
 Blocked:   Nothing.
 Not run yet: CI for this commit, and the nightly workflow.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL

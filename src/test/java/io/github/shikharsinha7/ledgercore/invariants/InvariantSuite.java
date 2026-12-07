@@ -13,7 +13,6 @@ import io.github.shikharsinha7.ledgercore.posting.PostingResult.TryAgain;
 import io.github.shikharsinha7.ledgercore.posting.PostingStrategy;
 import io.github.shikharsinha7.ledgercore.posting.RetryPolicy;
 import io.github.shikharsinha7.ledgercore.posting.SqlState;
-import io.github.shikharsinha7.ledgercore.posting.Strategy;
 import io.github.shikharsinha7.ledgercore.posting.TransferService;
 import io.github.shikharsinha7.ledgercore.support.Concurrently;
 import io.github.shikharsinha7.ledgercore.support.CountingStrategy;
@@ -42,7 +41,7 @@ import tools.jackson.databind.json.JsonMapper;
  * Then the outcomes are checked as well as the ledger: a run is clean only if every request got an answer a client is
  * allowed to get, every key's answers agree ({@link Answers}), and nothing deadlocked.
  */
-final class InvariantSuite {
+public final class InvariantSuite {
 
     /**
      * What a request may get back. The plan's list, plus {@code REQUEST_IN_PROGRESS}: a copy that waited longer than
@@ -57,7 +56,7 @@ final class InvariantSuite {
     private final Db owner;
     private final JsonMapper json;
 
-    InvariantSuite(TransferService setup, RetryPolicy retryPolicy, Db owner, JsonMapper json) {
+    public InvariantSuite(TransferService setup, RetryPolicy retryPolicy, Db owner, JsonMapper json) {
         this.setup = setup;
         this.retryPolicy = retryPolicy;
         this.owner = owner;
@@ -65,9 +64,9 @@ final class InvariantSuite {
     }
 
     /** Size and seed of a run. Each can be set with a system property, e.g. for the nightly job. */
-    record Settings(int operations, int threads, long seed) {
+    public record Settings(int operations, int threads, long seed) {
 
-        static Settings forProfile(Profile profile) {
+        public static Settings forProfile(Profile profile) {
             Long seed = Long.getLong("invariant.seed");
             return new Settings(
                     Integer.getInteger("invariant.operations", profile.operations),
@@ -77,7 +76,7 @@ final class InvariantSuite {
     }
 
     /** What one request got: the result, or the exception that escaped the service. */
-    record Outcome(String name, PostingResult result, RuntimeException error) {
+    public record Outcome(String name, PostingResult result, RuntimeException error) {
 
         static Outcome of(PostingResult result) {
             String name = switch (result) {
@@ -99,7 +98,7 @@ final class InvariantSuite {
         }
     }
 
-    Report run(PostingStrategy strategy, Profile profile, Settings settings) {
+    public Report run(PostingStrategy strategy, Profile profile, Settings settings) {
         LedgerFixtures ledger = new LedgerFixtures(owner);
         UUID tenant = ledger.newTenant();
         long funding = ledger.newFunding(tenant);
@@ -137,7 +136,7 @@ final class InvariantSuite {
         for (int i = 0; i < operations.size(); i++) {
             results.add(outcomes.get(i));
         }
-        Report report = new Report(strategy.kind(), profile, settings, operations, results, counts(results),
+        Report report = new Report(nameOf(strategy), profile, settings, operations, results, counts(results),
                 counting.attempts.get(), counting.deadlocks.get(), counting.optimisticConflicts.get(),
                 counting.serializationFailures.get(), new InvariantChecker(owner).check(tenant),
                 Answers.check(operations, results, transactionsByKey(tenant), json),
@@ -150,6 +149,13 @@ final class InvariantSuite {
         return owner.jdbc()
                 .sql("SELECT COALESCE(SUM(balance_minor), 0) FROM accounts WHERE tenant_id = :tenant AND NOT allow_negative")
                 .param("tenant", tenant).query(Long.class).single();
+    }
+
+    /** The strategy's class name: a mutant reports itself, not the strategy it was built from. */
+    private static String nameOf(PostingStrategy strategy) {
+        String name = strategy.getClass().getSimpleName();
+        int proxy = name.indexOf("$$");
+        return proxy < 0 ? name : name.substring(0, proxy);
     }
 
     /** How many transactions each key's description tag appears on. */
@@ -171,7 +177,7 @@ final class InvariantSuite {
     }
 
     /** Everything one run saw. {@link #problems()} is empty when the run is clean. */
-    record Report(Strategy strategy, Profile profile, Settings settings, List<Operation> operations,
+    public record Report(String strategy, Profile profile, Settings settings, List<Operation> operations,
                   List<Outcome> outcomes, Map<String, Long> counts, int attempts, int deadlocks,
                   int optimisticConflicts, int serializationFailures, List<String> violations,
                   List<String> answerProblems, long customerTotalBefore, long customerTotalAfter, Duration elapsed) {
@@ -181,7 +187,7 @@ final class InvariantSuite {
          * money around), answers a client must never get, answers that disagree within a key, and deadlocks (L-F-8:
          * the lock order should make them impossible).
          */
-        List<String> problems() {
+        public List<String> problems() {
             List<String> problems = new ArrayList<>(violations);
             if (customerTotalAfter != customerTotalBefore) {
                 problems.add("L-INV-2: the customer total went from " + customerTotalBefore + " to " + customerTotalAfter);
@@ -205,11 +211,11 @@ final class InvariantSuite {
                     .orElse("(no exception)");
         }
 
-        long count(String outcome) {
+        public long count(String outcome) {
             return counts.getOrDefault(outcome, 0L);
         }
 
-        String summary() {
+        public String summary() {
             return String.format("invariant suite: %s, %s, seed %d, %d requests on %d threads in %.1f s -> %s; "
                             + "attempts %d, optimistic conflicts %d, serialization failures %d, deadlocks %d; %d problems",
                     strategy, profile, settings.seed(), settings.operations(), settings.threads(),
@@ -218,7 +224,7 @@ final class InvariantSuite {
         }
 
         /** What a failing assertion should say: how to rerun the same requests, and the first problems found. */
-        String failureMessage() {
+        public String failureMessage() {
             List<String> problems = problems();
             return String.format("%s, %s profile, seed %d: %d problems. The same requests again: -Dinvariant.seed=%d "
                             + "(the thread timing will differ). First problems:%n  %s",

@@ -4,7 +4,7 @@ package io.github.shikharsinha7.ledgercore.invariants;
  * The shapes of traffic the randomized suite runs. Every customer starts with the same balance; transfers move money
  * between customers only, so the customer total must come out exactly where it started.
  */
-enum Profile {
+public enum Profile {
 
     /** Any two of 200 customers, plenty of money: the everyday case. */
     UNIFORM(200, 1_000_000, 1_000, 0.0, 10_000),

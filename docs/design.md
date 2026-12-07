@@ -398,7 +398,7 @@ account, never by setting `balance_minor`. Once `V2__roles.sql` exists, the serv
    |---|---|---|
    | `NaiveStrategy` | Lost updates | Balance, chain and conservation checks |
    | `NoLockStrategy` | The funds check races | Only the outcome assertion (`CHECK_VIOLATION`), and only with scarce funds |
-   | `UnorderedLockStrategy` | Deadlocks | The zero-deadlock assertion in the ping-pong test |
+   | `UnorderedLockStrategy` | Deadlocks | The zero-deadlock assertion, in the ping-pong test and in the suite's hot-account runs |
    | `NoIdempotencyStrategy` | Double charge on retry | Only the duplicate-posting check: conservation of money cannot see a double charge |
    | `NoOutboxStrategy` | Missing events | `recon_outbox` |
 
