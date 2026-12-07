@@ -138,8 +138,8 @@ class ConcurrencyTest {
     /**
      * L-F-8: 8 threads, half sending A→B and half B→A, 300 transfers each. Opposite directions on the same two rows is
      * the classic deadlock; touching the rows lowest id first makes it impossible, for every strategy. PESSIMISTIC:
-     * every transfer posts on its first attempt. OPTIMISTIC: many attempts conflict and are retried, and some
-     * requests give up; the balances must still match exactly the transfers that posted.
+     * every transfer posts on its first attempt. OPTIMISTIC and SERIALIZABLE: many attempts conflict and are
+     * retried, and some requests give up; the balances must still match exactly the transfers that posted.
      */
     @Test
     void transfersBothWaysBetweenTwoAccountsNeverDeadlock() {
@@ -181,8 +181,8 @@ class ConcurrencyTest {
     /**
      * L-INV-4 and L-F-12: 50 debits of 100 against a balance of 1,000, all at once. Exactly 10 succeed. None ends in an
      * error: the overdraft CHECK, the backstop, never fires. PESSIMISTIC checks the funds on the locked row, so the
-     * other 40 are refused with INSUFFICIENT_FUNDS. OPTIMISTIC checks them in the guarded update; a request that keeps
-     * losing the race may give up with TryAgain instead of being refused.
+     * other 40 are refused with INSUFFICIENT_FUNDS. OPTIMISTIC (in the guarded update) and SERIALIZABLE (with 40001)
+     * detect the race and retry; a request that keeps losing it may give up with TryAgain instead of being refused.
      */
     @Test
     void fiftyDebitsAgainstOneBalanceExactlyTenSucceed() {

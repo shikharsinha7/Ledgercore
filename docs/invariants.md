@@ -12,7 +12,7 @@ Rules for this file:
   schema mutants and their results are listed in `docs/STATUS.md` (step P5).
 
 Test classes are in `src/test/java/io/github/shikharsinha7/ledgercore/`, under `schema/`, `posting/`, `idempotency/`, `api/` and `mutants/`.
-`TransferPostingTest`, `IdempotencyTest` and `ConcurrencyTest` run once per strategy (PESSIMISTIC, OPTIMISTIC), so a
+`TransferPostingTest`, `IdempotencyTest` and `ConcurrencyTest` run once per strategy (PESSIMISTIC, OPTIMISTIC, SERIALIZABLE), so a
 row naming them is tested for each. Several
 posting tests end with `LedgerChecks`, which runs the reconciliation queries (balance against journal, sequence,
 version, `balance_after` chain, zero-sum, one event per transaction) over that test's tenant.

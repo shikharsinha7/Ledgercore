@@ -13,5 +13,11 @@ public enum Strategy {
      * Read without locking, then write only if each account's {@code version} is still the one read. A conflict
      * updates 0 rows, and the whole attempt is retried with a fresh read.
      */
-    OPTIMISTIC
+    OPTIMISTIC,
+
+    /**
+     * Read and write plainly at SERIALIZABLE isolation, and let PostgreSQL detect any conflict: it aborts one of the
+     * transactions with SQLSTATE 40001, and the whole attempt is retried.
+     */
+    SERIALIZABLE
 }

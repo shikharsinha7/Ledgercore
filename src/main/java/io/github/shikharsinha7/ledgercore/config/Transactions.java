@@ -17,17 +17,29 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class Transactions {
 
     private final TransactionTemplate readCommitted;
+    private final TransactionTemplate serializable;
 
     public Transactions(PlatformTransactionManager transactionManager) {
         readCommitted = new TransactionTemplate(transactionManager);
         readCommitted.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        serializable = new TransactionTemplate(transactionManager);
+        serializable.setIsolationLevel(TransactionDefinition.ISOLATION_SERIALIZABLE);
     }
 
     /**
-     * READ COMMITTED, the level the PESSIMISTIC strategy runs at. It is also PostgreSQL's default; it is set
-     * explicitly so the code says what it relies on and doesn't depend on the server's configuration.
+     * READ COMMITTED, the level the PESSIMISTIC and OPTIMISTIC strategies run at. It is also PostgreSQL's default; it
+     * is set explicitly so the code says what it relies on and doesn't depend on the server's configuration.
      */
     public TransactionTemplate readCommitted() {
         return readCommitted;
+    }
+
+    /**
+     * SERIALIZABLE, for the SERIALIZABLE strategy: PostgreSQL guarantees the result is the same as if the transactions
+     * had run one after another, and aborts a transaction with SQLSTATE 40001 whenever it can't promise that. The
+     * caller must retry those.
+     */
+    public TransactionTemplate serializable() {
+        return serializable;
     }
 }

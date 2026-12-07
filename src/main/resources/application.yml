@@ -36,5 +36,5 @@ management:
 
 ledger:
   # How transfers handle concurrency: PESSIMISTIC (lock, then write), OPTIMISTIC (write only if unchanged, retry on
-  # conflict). Environment variable: LEDGER_STRATEGY.
+  # conflict) or SERIALIZABLE (let PostgreSQL detect conflicts, retry on 40001). Environment variable: LEDGER_STRATEGY.
   strategy: PESSIMISTIC

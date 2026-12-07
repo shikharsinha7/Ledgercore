@@ -33,7 +33,7 @@ services:
       LEDGER_APP_PASSWORD: ledger_app_pw         # its password; V2 creates the role with this same value
       SPRING_FLYWAY_USER: ledger_owner           # migrations run as the owner, on their own connection
       SPRING_FLYWAY_PASSWORD: ledger_owner_pw
-      LEDGER_STRATEGY: PESSIMISTIC               # PESSIMISTIC | OPTIMISTIC: how transfers handle concurrency
+      LEDGER_STRATEGY: PESSIMISTIC               # PESSIMISTIC | OPTIMISTIC | SERIALIZABLE: how transfers handle concurrency
       JAVA_TOOL_OPTIONS: "-Xmx384m"
     ports: ["8080:8080"]
     mem_limit: 640m

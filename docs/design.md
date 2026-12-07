@@ -304,6 +304,12 @@ without it, because the update is relative and still re-checks `status` and fund
 showed the difference. What the version condition adds is protection for every other rule the code checked on the
 read (and for any rule added later), so it stays.
 
+Also found in week 2: running the SERIALIZABLE strategy at REPEATABLE READ instead changes nothing any test can see.
+Every row a transfer decides on (the two accounts, the key) is also a row it writes, and REPEATABLE READ already
+aborts the second of two transactions that update the same row. SERIALIZABLE would differ for a rule that reads rows
+it doesn't write, such as a daily limit computed from today's entries: two transfers could each pass that check and
+together break it (write skew). The strategy stays SERIALIZABLE, which keeps it correct if such a rule is added.
+
 Under SERIALIZABLE, a duplicate that overlaps the original makes `ON CONFLICT DO NOTHING` raise `40001`
 instead of returning 0 rows, so the retry's fresh snapshot is what turns it into a replay.
 

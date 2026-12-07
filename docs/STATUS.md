@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W2.3 (OPTIMISTIC)   Last updated: 2026-12-07
+Project: LedgerCore   Step: W2.4 (SERIALIZABLE); week 2 done   Last updated: 2026-12-07
 
 ## Checkpoint gates
 
@@ -32,8 +32,8 @@ Project: LedgerCore   Step: W2.3 (OPTIMISTIC)   Last updated: 2026-12-07
 | W2.1 | `test(concurrency): simultaneous duplicates, ping-pong and single-account debit tests` | done |
 | W2.2 | `test(mutants): add NaiveStrategy and show lost updates break reconciliation` | done |
 | W2.3 | `feat(posting): add OPTIMISTIC strategy with version guard and jittered retry` | done |
-| W2.4 | `feat(posting): add SERIALIZABLE strategy with 40001 retry` | next |
-| W3 | invariant suite, scarce funds, mutants, first DECISIONS; tag `v0.1-core` | |
+| W2.4 | `feat(posting): add SERIALIZABLE strategy with 40001 retry` | done |
+| W3 | invariant suite, scarce funds, mutants, first DECISIONS; tag `v0.1-core` | next |
 | W4 | holds, expiry sweeper, reversals, reconciliation | |
 | W5 | outbox, Kafka, webhooks, API-key auth, crash test | |
 | W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | |
@@ -69,18 +69,23 @@ Project: LedgerCore   Step: W2.3 (OPTIMISTIC)   Last updated: 2026-12-07
 | 2026-12-07 | Build sandbox | W2.3: `./mvnw verify` | 218 tests green |
 | 2026-12-07 | Build sandbox | W2.3: `ConcurrencyTest` and `OptimisticStrategyTest` 5 more times | green every time. Ping-pong under OPTIMISTIC (sandbox, 2 vCPU): 2,333 to 2,338 of 2,400 posted, 1,412 to 1,666 conflicts; the rest gave up with `TryAgain` |
 | 2026-12-07 | Build sandbox | W2.3: 7 code mutants (version guard, status guard, funds guard, conflict not retried, reads with locks, conflict ignored, strategy setting ignored) | 6 of 7 caught; the funds guard survives as expected, being a second guard behind the version check |
+| 2026-12-07 | Build sandbox | W2.4: `./mvnw verify` | 247 tests green |
+| 2026-12-07 | Build sandbox | W2.4: the concurrency, idempotency and strategy tests 5 more times | green every time. Ping-pong under SERIALIZABLE (sandbox, 2 vCPU): 2,307 to 2,331 of 2,400 posted, 1,375 to 1,849 serialization failures, no deadlock |
+| 2026-12-07 | Build sandbox | W2.4: 5 code mutants (READ COMMITTED, 40001 not retried, wrong kind, REPEATABLE READ, no lock under the freeze test) | 4 of 5 caught; REPEATABLE READ survives, as predicted: for this transaction it behaves like SERIALIZABLE (design.md section 7) |
+| 2026-12-07 | Build sandbox | W2.4: image build, then `docker compose up` once with each `LEDGER_STRATEGY`; deposit, transfer and replay with curl | each run logged its strategy; 201, 201, then 201 with `Idempotent-Replay: true`; balance 700 each time |
+| 2026-12-07 | Build sandbox | Weeks 1 and 2: every code mutant again on the final W2.4 code (the 64 from W1.1 to W2.4, plus one for the new plain read's tenant condition) | 63 of 65 caught; the 2 survivors are the two predicted ones (OPTIMISTIC's funds guard, REPEATABLE READ) |
 
 ## This step
 
-Done:      OPTIMISTIC. The shared flow moved into `AbstractPostingStrategy`; PESSIMISTIC and OPTIMISTIC each supply
-           their transaction, how they read the accounts and how they change a balance. OPTIMISTIC reads without
-           locks and updates only if the account's version is unchanged, it is still ACTIVE and the funds still
-           cover a debit; otherwise `OptimisticConflictException`, rolled back and retried like a serialization
-           failure. `ledger.strategy` (env `LEDGER_STRATEGY`, default PESSIMISTIC) picks the strategy the app runs.
-           `TransferPostingTest`, `IdempotencyTest` and `ConcurrencyTest` now run once per strategy
-           (`@ParameterizedClass`). `OptimisticStrategyTest` changes an account between the read and the write: a
-           transfer elsewhere (retried, posted), a freeze (refused on the retry), money spent (refused on the retry).
-Next:      W2.4: SERIALIZABLE, run through the same tests.
+Done:      SERIALIZABLE: plain reads and relative updates at SERIALIZABLE isolation; PostgreSQL aborts a conflicting
+           transaction with 40001 and the whole attempt is retried. Every posting, idempotency and concurrency test
+           now runs for all three strategies. `SerializableStrategyTest` shows the 40001 really happens (counted): a
+           duplicate overlapping the original (40001, then a replay), a change after the snapshot (40001, then
+           posted), a freeze after the snapshot (40001, then refused). `PessimisticStrategyTest`: a freeze arriving
+           while a transfer holds the locks waits, then applies. Week 2 is complete: the naive control breaks
+           reconciliation, and the three real strategies pass the concurrency tests.
+Next:      Week 3: the randomized concurrent invariant suite (both load profiles, outcome assertions), the remaining
+           mutants, first DECISIONS entries, tag `v0.1-core`.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
