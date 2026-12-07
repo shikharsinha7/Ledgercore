@@ -18,11 +18,13 @@ import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The randomized suite: thousands of concurrent requests, with retries and client mistakes mixed in, through each real
- * strategy, under each traffic profile. Afterwards every invariant must hold, and the customer total must be exactly
- * what it was.
+ * strategy, under each traffic profile. Afterwards every invariant must hold, the customer total must be exactly what
+ * it was, every request must have got an answer a client may get, each key's answers must agree, and nothing may have
+ * deadlocked.
  *
  * <p>Each run prints its seed. A failure says how to send the same requests again ({@code -Dinvariant.seed=...});
  * the thread timing will differ, so a rare interleaving may need a few tries, or the nightly job's bigger runs.
@@ -43,6 +45,8 @@ class InvariantSuiteTest {
     RetryPolicy retryPolicy;
     @Autowired
     PostgreSQLContainer postgres;
+    @Autowired
+    JsonMapper json;
 
     @Test
     void uniformTraffic() {
@@ -54,8 +58,16 @@ class InvariantSuiteTest {
         assertClean(run(Profile.HOT));
     }
 
+    @Test
+    void scarceFunds() {
+        Report report = run(Profile.SCARCE);
+        assertClean(report);
+        assertThat(report.counts()).as("with scarce funds, some requests must be refused")
+                .containsKey("INSUFFICIENT_FUNDS");
+    }
+
     private Report run(Profile profile) {
-        InvariantSuite suite = new InvariantSuite(setup, retryPolicy, Db.asOwner(postgres));
+        InvariantSuite suite = new InvariantSuite(setup, retryPolicy, Db.asOwner(postgres), json);
         return suite.run(Strategies.find(strategies, strategy), profile, Settings.forProfile(profile));
     }
 

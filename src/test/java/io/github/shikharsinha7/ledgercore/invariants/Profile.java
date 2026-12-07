@@ -10,7 +10,13 @@ enum Profile {
     UNIFORM(200, 1_000_000, 1_000, 0.0, 10_000),
 
     /** Half of all transfers touch one account, to or from it: one row everybody fights over. */
-    HOT(200, 1_000_000, 1_000, 0.5, 10_000);
+    HOT(200, 1_000_000, 1_000, 0.5, 10_000),
+
+    /**
+     * 10 customers with 1,000 each, amounts up to 400, half the traffic on one account: the funds check decides
+     * something on almost every request. With plenty of money it never has to, and a broken funds check survives.
+     */
+    SCARCE(10, 1_000, 400, 0.5, 10_000);
 
     /** How many customer accounts; the first is the hot one. */
     final int customers;

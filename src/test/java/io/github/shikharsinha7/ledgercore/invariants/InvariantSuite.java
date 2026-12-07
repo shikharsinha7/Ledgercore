@@ -24,12 +24,14 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.stream.Collectors;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * One run of the randomized suite: a fresh tenant with funded customers, a seeded workload sent by many threads at
@@ -37,17 +39,29 @@ import java.util.stream.Collectors;
  *
  * <p>Each request's outcome is recorded rather than allowed to escape: a database error is an outcome too
  * ({@code CHECK_VIOLATION}, or {@code ERROR} with its SQLSTATE), so a run always finishes and reports everything it saw.
+ * Then the outcomes are checked as well as the ledger: a run is clean only if every request got an answer a client is
+ * allowed to get, every key's answers agree ({@link Answers}), and nothing deadlocked.
  */
 final class InvariantSuite {
+
+    /**
+     * What a request may get back. The plan's list, plus {@code REQUEST_IN_PROGRESS}: a copy that waited longer than
+     * the 2 s lock timeout for its original is told so (409) and retries later. Like {@code TRY_AGAIN}, it promises
+     * nothing and stores nothing. Anything else, a {@code CHECK_VIOLATION} above all, is a bug.
+     */
+    static final Set<String> ALLOWED_OUTCOMES = Set.of("POSTED", "REPLAY", "MISMATCH", "INSUFFICIENT_FUNDS",
+            "SAME_ACCOUNT", "TRY_AGAIN", "REQUEST_IN_PROGRESS");
 
     private final TransferService setup;
     private final RetryPolicy retryPolicy;
     private final Db owner;
+    private final JsonMapper json;
 
-    InvariantSuite(TransferService setup, RetryPolicy retryPolicy, Db owner) {
+    InvariantSuite(TransferService setup, RetryPolicy retryPolicy, Db owner, JsonMapper json) {
         this.setup = setup;
         this.retryPolicy = retryPolicy;
         this.owner = owner;
+        this.json = json;
     }
 
     /** Size and seed of a run. Each can be set with a system property, e.g. for the nightly job. */
@@ -126,6 +140,7 @@ final class InvariantSuite {
         Report report = new Report(strategy.kind(), profile, settings, operations, results, counts(results),
                 counting.attempts.get(), counting.deadlocks.get(), counting.optimisticConflicts.get(),
                 counting.serializationFailures.get(), new InvariantChecker(owner).check(tenant),
+                Answers.check(operations, results, transactionsByKey(tenant), json),
                 totalBefore, customerTotal(tenant), elapsed);
         System.out.println(report.summary());
         return report;
@@ -137,6 +152,20 @@ final class InvariantSuite {
                 .param("tenant", tenant).query(Long.class).single();
     }
 
+    /** How many transactions each key's description tag appears on. */
+    private Map<String, Long> transactionsByKey(UUID tenant) {
+        record KeyCount(String key, long transactions) {}
+        return owner.jdbc()
+                .sql("""
+                        SELECT substr(description, length(:tag) + 1) AS key, count(*) AS transactions
+                        FROM transactions WHERE tenant_id = :tenant AND starts_with(description, :tag)
+                        GROUP BY description
+                        """)
+                .param("tenant", tenant).param("tag", InvariantChecker.KEY_TAG)
+                .query(KeyCount.class).list().stream()
+                .collect(Collectors.toMap(KeyCount::key, KeyCount::transactions));
+    }
+
     private static Map<String, Long> counts(List<Outcome> outcomes) {
         return outcomes.stream().collect(Collectors.groupingBy(Outcome::name, TreeMap::new, Collectors.counting()));
     }
@@ -145,15 +174,35 @@ final class InvariantSuite {
     record Report(Strategy strategy, Profile profile, Settings settings, List<Operation> operations,
                   List<Outcome> outcomes, Map<String, Long> counts, int attempts, int deadlocks,
                   int optimisticConflicts, int serializationFailures, List<String> violations,
-                  long customerTotalBefore, long customerTotalAfter, Duration elapsed) {
+                  List<String> answerProblems, long customerTotalBefore, long customerTotalAfter, Duration elapsed) {
 
-        /** Every broken invariant, and a changed customer total (L-INV-2: transfers only move money around). */
+        /**
+         * Everything wrong with the run: broken invariants, a changed customer total (L-INV-2: transfers only move
+         * money around), answers a client must never get, answers that disagree within a key, and deadlocks (L-F-8:
+         * the lock order should make them impossible).
+         */
         List<String> problems() {
             List<String> problems = new ArrayList<>(violations);
             if (customerTotalAfter != customerTotalBefore) {
                 problems.add("L-INV-2: the customer total went from " + customerTotalBefore + " to " + customerTotalAfter);
             }
+            counts.forEach((outcome, count) -> {
+                if (!ALLOWED_OUTCOMES.contains(outcome)) {
+                    problems.add("OUTCOME: " + count + " requests ended in " + outcome + ", first: " + firstError(outcome));
+                }
+            });
+            problems.addAll(answerProblems);
+            if (deadlocks > 0) {
+                problems.add("L-F-8: " + deadlocks + " deadlocks; locking in id order should make them impossible");
+            }
             return problems;
+        }
+
+        /** The first line of the message of the first request that ended in this outcome. */
+        private String firstError(String outcome) {
+            return outcomes.stream().filter(o -> o.name().equals(outcome) && o.error() != null).findFirst()
+                    .map(o -> String.valueOf(o.error().getMessage()).lines().findFirst().orElse(""))
+                    .orElse("(no exception)");
         }
 
         long count(String outcome) {

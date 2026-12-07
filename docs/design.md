@@ -387,8 +387,10 @@ account, never by setting `balance_minor`. Once `V2__roles.sql` exists, the serv
    15% exact duplicates and 3% same key with a different payload, under uniform and hot-account traffic, plus a
    scarce-funds profile. The seed is printed so a failure can be replayed. Afterwards `InvariantChecker` reads one
    `REPEATABLE READ READ ONLY` snapshot and asserts every invariant in section 4, and asserts on outcomes: only
-   `POSTED`, `REPLAY`, `MISMATCH`, `INSUFFICIENT_FUNDS`, `SAME_ACCOUNT` and `TRY_AGAIN` may appear. Any database error,
-   including a CHECK violation, fails the run. Each test request carries its key in `transactions.description`, so a
+   `POSTED`, `REPLAY`, `MISMATCH`, `INSUFFICIENT_FUNDS`, `SAME_ACCOUNT`, `TRY_AGAIN` and `REQUEST_IN_PROGRESS` may
+   appear. (The last one isn't in the plan's list, but it is a documented answer: a copy that waits longer than the
+   lock timeout for its original gets `409`, stores nothing, and retries later.) Any database error, including a
+   CHECK violation, fails the run. So does any key whose answers disagree, and any deadlock. Each test request carries its key in `transactions.description`, so a
    key that posted twice is found directly.
 6. **Mutants**, in `src/test` only. Each must fail the suite, for the predicted reason:
 

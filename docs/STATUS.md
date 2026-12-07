@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W3.1 (randomized invariant suite)   Last updated: 2026-12-07
+Project: LedgerCore   Step: W3.2 (scarce funds, outcome assertions)   Last updated: 2026-12-07
 
 ## Checkpoint gates
 
@@ -34,8 +34,8 @@ Project: LedgerCore   Step: W3.1 (randomized invariant suite)   Last updated: 20
 | W2.3 | `feat(posting): add OPTIMISTIC strategy with version guard and jittered retry` | done |
 | W2.4 | `feat(posting): add SERIALIZABLE strategy with 40001 retry` | done |
 | W3.1 | `test(invariants): randomized concurrent suite with seed reporting and snapshot checker` | done |
-| W3.2 | `test(invariants): scarce-funds profile and outcome assertions` | next |
-| W3.3 | `test(mutants): no-lock, unordered-lock, no-idempotency and no-outbox mutants must fail the suite` | |
+| W3.2 | `test(invariants): scarce-funds profile and outcome assertions` | done |
+| W3.3 | `test(mutants): no-lock, unordered-lock, no-idempotency and no-outbox mutants must fail the suite` | next |
 | W3.4 | `docs: first DECISIONS entries and README skeleton`, then tag `v0.1-core` | |
 | W4 | holds, expiry sweeper, reversals, reconciliation | |
 | W5 | outbox, Kafka, webhooks, API-key auth, crash test | |
@@ -81,19 +81,20 @@ Project: LedgerCore   Step: W3.1 (randomized invariant suite)   Last updated: 20
 | 2026-12-07 | Build sandbox | W3.1: `./mvnw verify` | 264 tests green |
 | 2026-12-07 | Build sandbox | W3.1: `InvariantSuiteTest` 3 more times (6 runs each: 3 strategies × uniform and hot, 10,000 requests, a new seed each run) | green every time: 18 runs, no problems. Sandbox, not a benchmark: PESSIMISTIC never retried; under hot traffic about 900 to 1,000 of 10,000 requests gave up with `TRY_AGAIN` under OPTIMISTIC and about 1,900 under SERIALIZABLE; SERIALIZABLE on uniform traffic, 39 to 565 (design.md, section 7) |
 | 2026-12-07 | Build sandbox | W3.1: `InvariantSuiteTest` with `-Dinvariant.operations=500 -Dinvariant.seed=42 -Dinvariant.threads=32` | the settings reach the tests (each run printed seed 42, 500 requests, 32 threads); green |
+| 2026-12-07 | Build sandbox | W3.2: `./mvnw verify` | 267 tests green |
+| 2026-12-07 | Build sandbox | W3.2: `InvariantSuiteTest` on its own as well (9 runs: 3 strategies × uniform, hot and scarce) | clean. Sandbox, not a benchmark: under scarce funds 1,358 to 1,958 of 10,000 requests were refused `INSUFFICIENT_FUNDS`; no `REQUEST_IN_PROGRESS` and no deadlock in any run |
+| 2026-12-07 | Build sandbox | W3.2: 15 code mutants from weeks 1 and 2 against `InvariantSuiteTest` alone (3,000 requests per run), to see what the suite catches by itself | 12 of 15 caught. The 3 survivors are the 3 predicted: OPTIMISTIC without its version guard (the money doesn't depend on it), without its funds guard (until holds exist), and REPEATABLE READ for SERIALIZABLE |
 
 ## This step
 
-Done:      The randomized invariant suite. Each run makes a fresh tenant with funded customers, draws 10,000
-           requests from one seed (15% exact repeats of a recent request, 3% a recent key with another amount, 1% to
-           the same account), sends them from 24 threads at once through the real retry loop, then runs every
-           invariant check in one `REPEATABLE READ READ ONLY` snapshot and compares the customer total. Each strategy
-           runs it under uniform traffic and with half the traffic on one hot account. The seed is printed, and
-           `-Dinvariant.seed`, `-Dinvariant.operations` and `-Dinvariant.threads` change a run. `InvariantChecker`
-           has one method per checkable invariant; `InvariantCheckerTest` shows each one firing. A nightly workflow
-           runs the suite at 200,000 requests per run.
-Next:      W3.2: the scarce-funds profile, and assertions on what each request got back (only the allowed outcomes,
-           every replay equal to its original, zero deadlocks).
+Done:      The scarce-funds profile (10 customers with 1,000 each, amounts up to 400, half the traffic on one
+           account), and checks on what each request got back. A run now fails if any request got an answer a client
+           must never get (a CHECK violation or any other database error), if a key's answers disagree (more than one
+           request answered as new, a replay that differs from the original's answer, a "key reused" for the same
+           request, a transaction count that doesn't match), or if anything deadlocked. `REQUEST_IN_PROGRESS` is
+           allowed beside the plan's list: it is the documented 409 for a copy that waited past the lock timeout.
+Next:      W3.3: the NoLock, UnorderedLock, NoIdempotency and NoOutbox mutants, each of which the suite must catch
+           for the predicted reason.
 Blocked:   Nothing.
 Not run yet: CI for this commit, and the nightly workflow.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
