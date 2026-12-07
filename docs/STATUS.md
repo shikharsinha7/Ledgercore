@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W3.3 (mutants fail the suite)   Last updated: 2026-12-07
+Project: LedgerCore   Step: W3.4 (DECISIONS, README skeleton); week 3 done   Last updated: 2026-12-07
 
 ## Checkpoint gates
 
@@ -36,8 +36,8 @@ Project: LedgerCore   Step: W3.3 (mutants fail the suite)   Last updated: 2026-1
 | W3.1 | `test(invariants): randomized concurrent suite with seed reporting and snapshot checker` | done |
 | W3.2 | `test(invariants): scarce-funds profile and outcome assertions` | done |
 | W3.3 | `test(mutants): no-lock, unordered-lock, no-idempotency and no-outbox mutants must fail the suite` | done |
-| W3.4 | `docs: first DECISIONS entries and README skeleton`, then tag `v0.1-core` | next |
-| W4 | holds, expiry sweeper, reversals, reconciliation | |
+| W3.4 | `docs: first DECISIONS entries and README skeleton`, then tag `v0.1-core` | done (the tag is mine to push) |
+| W4 | holds, expiry sweeper, reversals, reconciliation | next |
 | W5 | outbox, Kafka, webhooks, API-key auth, crash test | |
 | W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | |
 
@@ -86,16 +86,16 @@ Project: LedgerCore   Step: W3.3 (mutants fail the suite)   Last updated: 2026-1
 | 2026-12-07 | Build sandbox | W3.2: 15 code mutants from weeks 1 and 2 against `InvariantSuiteTest` alone (3,000 requests per run), to see what the suite catches by itself | 12 of 15 caught. The 3 survivors are the 3 predicted: OPTIMISTIC without its version guard (the money doesn't depend on it), without its funds guard (until holds exist), and REPEATABLE READ for SERIALIZABLE |
 | 2026-12-07 | Build sandbox | W3.3: `./mvnw verify` | 272 tests green |
 | 2026-12-07 | Build sandbox | W3.3: `MutantSuiteTest` (the five mutants through the suite, 10,000 requests per run) | 5 of 5 fail the suite, each for the predicted reason. Sandbox, one run each: NAIVE 1,804 problems, balances against the journal and `balance_after` chains among them; NoLock 488 of 10,000 requests ended in `CHECK_VIOLATION` under scarce funds and nothing else was wrong, and with plenty of money 0 problems; UnorderedLock 211 deadlocks under hot traffic and nothing else; NoIdempotency 4,794 problems, none about the money; NoOutbox 8,095 missing events, one per posting |
+| 2026-12-07 | Build sandbox | W3.4: `./mvnw verify`; every relative link in the README, DECISIONS.md and docs, and every `Test.method` they name, checked against the repo | 272 tests green; no broken link or missing test |
 
 ## This step
 
-Done:      The plan's five mutants, each sent through the randomized suite (`MutantSuiteTest`). Each fails it for the
-           predicted reason, and where the money is predicted to stay right, that is asserted too. NAIVE breaks
-           balances and chains. NoLock ends requests in CHECK violations under scarce funds, and nothing else sees it;
-           with plenty of money it passes, which is why the scarce profile exists. UnorderedLock deadlocks under the
-           hot profile while the money stays right. NoIdempotency posts keys twice, and no money invariant notices.
-           NoOutbox loses one event per posting.
-Next:      W3.4: the first DECISIONS entries and the README skeleton, then the `v0.1-core` tag.
+Done:      `DECISIONS.md` with its first 11 entries (data access, where the key lives, the entry sequence, lock order,
+           replay status, stored refusals, retries, money type, test database, and the two week-2 findings), and the
+           README laid out by the plan's outline: why it exists, how a transfer works, guarantees, how to run it and
+           its tests, failure modes, a benchmark table of placeholders, decisions, API, layout, limitations. Week 3,
+           and with it the core tier, is complete.
+Next:      Tag `v0.1-core`. Then week 4: holds (authorize, capture, void, expiry), reversals, and reconciliation.
 Blocked:   Nothing.
 Not run yet: CI for this commit, and the nightly workflow.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL

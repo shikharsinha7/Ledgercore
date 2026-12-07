@@ -5,15 +5,70 @@ concurrently, or interrupted by a crash in the middle of a write.
 
 [![ci](https://github.com/shikharsinha7/ledgercore/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/ledgercore/actions/workflows/ci.yml)
 
-**Status: under construction.** Transfers work end to end over HTTP: row locks, journal entries, an outbox event,
-idempotency keys with replay, and retries, under three concurrency strategies (row locks, version checks,
-SERIALIZABLE). After randomized concurrent runs of 10,000 requests, with retries and reused keys mixed in, every
-invariant is checked under each strategy, and so is every answer a client got back, including with money too
-scarce for all requests to succeed. Five deliberately broken strategies (no lock, locks out of order, no
-idempotency, no outbox event, a read-modify-write) each fail that suite, for the reason predicted.
+**Status: under construction; the core tier is done (`v0.1-core`).** Transfers work end to end over HTTP: row
+locks, journal entries, an outbox event, idempotency keys with replay, and retries, under three concurrency strategies
+(row locks, version checks, SERIALIZABLE). Randomized concurrent runs, with retries and reused keys mixed in, check
+every invariant and every answer under each strategy, and five deliberately broken strategies each fail them, for the
+reason predicted. Next: holds, reversals and reconciliation.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
+
+## Demo
+
+A 60-second clip goes here at v1.0: start the stack, run the crash test, show the invariant report.
+
+## Why this exists
+
+A payment API has to survive its own clients. They time out and retry, they send the same request twice from two
+servers, and they hit the same account from many places at once. Each of those, handled carelessly, either moves
+money twice or loses an update, and both look like a normal `201` when they happen.
+
+LedgerCore is a small ledger built to make those failures impossible rather than unlikely, and to prove it with tests
+that try hard to break it: thousands of concurrent requests with retries and reused keys mixed in, then a check of
+every rule the ledger promises, and deliberately broken versions of the code that the same tests must catch.
+
+## How a transfer works
+
+```
+client ──HTTP──► TransferController ──► TransferService: retry loop (conflicts only, 8 attempts, 3 s)
+                                              │  one attempt = one database transaction
+                                              ▼
+                                  posting strategy: PESSIMISTIC | OPTIMISTIC | SERIALIZABLE
+                                              │
+                                              ▼
+            PostgreSQL 16: idempotency_records · accounts · transactions + entries · outbox_events
+                                              ┆
+                                              ┆ week 5: outbox publisher → Kafka → webhooks
+```
+
+One `POST /v1/transfers`, under the default strategy, in one transaction:
+
+1. Claim the `Idempotency-Key` as the first statement. If it's taken, wait for that request to finish, then return
+   its stored answer (or `422` if the key was used for a different request).
+2. Lock both accounts, lowest id first, so transfers in opposite directions can't deadlock.
+3. Check the rules: same currency, both accounts active, enough available money.
+4. Change both balances relative to themselves, write two journal entries that sum to zero, and an outbox event.
+5. Store the answer with the key, and commit. Everything happens, or nothing does.
+
+A conflict (a deadlock, a serialization failure, a version clash, a lock wait over 2 s) rolls the attempt back and
+the whole thing runs again; after the limit the answer is `503`, and nothing was stored.
+
+## What it guarantees
+
+Each guarantee, with what enforces it and the test that checks it, is in [docs/invariants.md](docs/invariants.md).
+In short:
+
+- Every transaction has at least two entries and sums to zero; PostgreSQL checks this at commit.
+- Every account's balance equals the sum of its journal entries, and the journal can't be changed or deleted.
+- One idempotency key has at most one effect, and always gets the same answer. A key reused for a different request
+  is refused.
+- No customer account is overdrawn.
+- Every posting writes exactly one outbox event, in the same transaction.
+
+And what it doesn't: a client that retries with a *new* key has sent a new request, and it runs. There is no
+currency conversion, and no holds, reversals or reconciliation yet (week 4). The full list is at the end of
+[docs/invariants.md](docs/invariants.md).
 
 ## Run it
 
@@ -55,6 +110,80 @@ Needs JDK 25 and a running Docker daemon: the tests start a real PostgreSQL 16 w
 ```
 ./mvnw verify
 ```
+
+The randomized suite prints one line per run, with its seed. To send the same requests again (the thread timing
+will differ), or to make a run bigger:
+
+```
+./mvnw test -Dtest=InvariantSuiteTest -Dinvariant.seed=<seed> -Dinvariant.operations=50000 -Dinvariant.threads=32
+```
+
+A nightly workflow runs it at 200,000 requests per run.
+
+## Failure modes
+
+What can go wrong, what LedgerCore does about it, and the test for each: [docs/failure-modes.md](docs/failure-modes.md).
+The tests include the cases interviewers ask about: sixteen copies of one request at once, transfers in both
+directions between two accounts, fifty debits against one balance, and a freeze landing in the middle of a transfer.
+
+## Benchmarks
+
+Not measured yet. This table gets filled from my own laptop runs in week 6, with k6, following the protocol that will
+be written next to it.
+
+| Strategy | Traffic | Concurrency | Posted/s | p50 ms | p99 ms | Retries | 503s |
+|---|---|---|---|---|---|---|---|
+| PESSIMISTIC | uniform | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] |
+| OPTIMISTIC | uniform | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] |
+| SERIALIZABLE | uniform | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] |
+| PESSIMISTIC | hot account | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] |
+| OPTIMISTIC | hot account | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] |
+| SERIALIZABLE | hot account | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] |
+
+## Design decisions
+
+Why plain JDBC and not JPA, why the idempotency key lives in the same transaction as the money, why locks go in id
+order, and the rest: [DECISIONS.md](DECISIONS.md). The design itself is in [docs/design.md](docs/design.md). Scaling
+notes (what breaks first at 10x and 100x) come in week 6.
+
+## API
+
+| Endpoint | What it does |
+|---|---|
+| `POST /v1/accounts` | Creates a customer account (`currency`, optional `external_ref`) |
+| `GET /v1/accounts/{id}` | Balance, held and available money |
+| `POST /v1/transfers` | Moves money; needs an `Idempotency-Key` header |
+
+Errors are `application/problem+json` with a `code`, such as `INSUFFICIENT_FUNDS`, `IDEMPOTENCY_KEY_REUSED`,
+`REQUEST_IN_PROGRESS` or `TRY_AGAIN`. The full contract is in [docs/design.md](docs/design.md), section 6.
+
+## Repo layout
+
+```
+src/main/java/.../ledgercore/
+  api/            HTTP: controllers, request parsing, problem+json errors
+  posting/        the transfer: retry loop, the three strategies, rules, repositories
+  idempotency/    claiming keys and storing answers
+  outbox/         the transaction.posted event
+  config/, domain/
+src/main/resources/db/migration/   the schema (V1) and the database roles (V2)
+src/test/java/.../ledgercore/
+  schema/         what the database itself refuses
+  posting/, idempotency/, api/     behaviour, per strategy where it matters
+  invariants/     the randomized suite and the invariant checker
+  mutants/        deliberately broken strategies the tests must catch
+docs/             design, invariants, failure modes, status
+```
+
+## Limitations and what's next
+
+- Week 4: holds (authorize, capture, void, expiry), reversals, and a reconciliation job.
+- Week 5: publishing the outbox to Kafka, webhooks, API keys instead of the `X-Tenant-Id` header, and a crash test
+  that kills the app with `SIGKILL` mid-run.
+- Week 6: metrics, a Grafana dashboard, the k6 benchmark, scaling notes, and the demo clip.
+- Known: under SERIALIZABLE, a small accounts table makes almost every pair of concurrent transfers conflict, because
+  PostgreSQL scans the whole table and locks it for reading. Money stays right, but more requests end in `503`. It is
+  written up in [docs/design.md](docs/design.md), section 7, and gets decided before the benchmark.
 
 ## Stack
 

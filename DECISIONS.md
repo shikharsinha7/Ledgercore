@@ -1,0 +1,150 @@
+# Decisions
+
+The trade-offs behind LedgerCore, each with the evidence for it, or a note that the evidence is still to collect.
+IDs follow the plan (L-D-1 to L-D-15); L-D-16 onwards came up while building. Numbers marked "sandbox" come from the
+build sandbox (2 vCPUs, not a benchmark machine) and only show direction. Real measurements go in the README's
+benchmark table, once they are run on a laptop.
+
+## L-D-1  Data access: plain JDBC, not JPA                               (recorded 2026-12-07)
+
+Question: how does the code talk to PostgreSQL?
+Options: A. JPA/Hibernate entities. B. Plain SQL through Spring's `JdbcClient`.
+Chosen: B.
+Why: every statement that matters for correctness has to be exactly the one written, in the order written. The
+transfer locks two rows in id order, changes balances relative to themselves (`balance_minor = balance_minor + :delta`),
+and claims the idempotency key as its first statement. JPA decides when to flush and in what order, and its natural
+update is "set the balance to the value I computed", which is the lost update `NaiveStrategy` demonstrates
+(`NaiveStrategyTest`). With `JdbcClient` the SQL in the code is the SQL that runs.
+Evidence still to collect: the plan asks for one transfer written with JPA, with its generated SQL and flush order
+shown side by side. Not done yet.
+Revisit if: most of the code became CRUD with no concurrency rules, where JPA saves real work.
+
+## L-D-2  The idempotency key lives in the same transaction as the money  (recorded 2026-12-07)
+
+Question: where is the key recorded?
+Options: A. Insert the key as the transaction's first statement, store the answer before commit. B. Commit an
+`IN_PROGRESS` row first, do the work in a second transaction, then mark it done.
+Chosen: A.
+Why: one transaction means the key and the money commit together or not at all. There is no state where the key
+says "in progress" forever because the process died between the two transactions, so no sweeper is needed. A
+duplicate that arrives while the original runs waits on the key's primary key and then replays
+(`IdempotencyTest.aDuplicateWaitsForTheOriginalToCommitThenReplaysIt`). The randomized suite sends 15% repeats under
+load and checks every key's answers (`InvariantSuiteTest`).
+B is needed when the work isn't inside this database, for example a call to an external payment network: then the
+key must be committed before the call. LedgerCore has no such call.
+Evidence still to collect: the crash test (week 5): `kill -9` mid-run, retry every request whose outcome is unknown,
+and every key must have at most one transaction.
+Revisit if: a transfer ever has to call something outside PostgreSQL.
+
+## L-D-3  An account's `version` doubles as its entry sequence           (recorded 2026-12-07)
+
+Question: how are an account's entries numbered 1, 2, 3, ... with no gaps?
+Options: A. `accounts.version`, bumped by every posting, becomes the entry's `account_seq`. B. A separate counter
+table or sequence.
+Chosen: A.
+Why: the balance update already locks the row and returns the new version, so the number costs nothing and can't
+diverge from the balance. A PostgreSQL sequence can't do this job, because sequences skip numbers on rollback.
+`UNIQUE (account_id, account_seq)` refuses a repeat, and after every randomized run the checker confirms the
+sequence runs 1..n with `version = n` (`InvariantChecker.sequencesRunWithoutGaps`).
+The cost: nothing else may bump `version`. A freeze changes `status` only; if it bumped `version`, the next posting
+would leave a gap.
+Revisit if: something other than a posting needs optimistic concurrency on accounts.
+
+## L-D-4  Lock accounts in ascending id order                            (recorded 2026-12-07)
+
+Question: how are transfers in opposite directions kept from deadlocking?
+Options: A. Always lock the lower id first. B. Lock in request order and retry on deadlock.
+Chosen: A.
+Why: with a fixed order, a cycle of waits is impossible, so deadlocks can't happen at all, rather than happening and
+being cleaned up. `ConcurrencyTest.transfersBothWaysBetweenTwoAccountsNeverDeadlock` (8 threads, 2,400 transfers
+both ways) and every randomized run assert zero deadlocks. `UnorderedLockStrategy`, the same code locking in request
+order, deadlocks under the hot-account profile (`MutantSuiteTest`). Its balances still come out right, because
+PostgreSQL aborts a victim, which then retries: the bug shows up only as deadlocks and wasted retries.
+Revisit if: a posting ever touches rows whose ids aren't known before it starts.
+
+## L-D-6  A replay returns the original status, not 200                 (recorded 2026-12-07)
+
+Question: what does a retry of a request that already ran get back?
+Options: A. Exactly the stored status and body, plus `Idempotent-Replay: true`. B. Always 200 with the stored body.
+Chosen: A.
+Why: a client that retries after a timeout should see the same answer it would have seen the first time, so its
+code has one path, not two. A replayed refusal stays a refusal, with its status, even after the money has arrived
+(`TransferApiTest.aStoredRejectionIsReplayedWithItsStatusEvenAfterTheMoneyArrives`). The header tells a replay apart
+for anyone who cares.
+Revisit if: clients turned out to need to tell "it ran now" from "it ran before" without reading a header.
+
+## L-D-7  Business refusals are stored with the key, like successes     (recorded 2026-12-07)
+
+Question: if a transfer is refused (insufficient funds, frozen account), does a retry with the same key try again?
+Options: A. Store only successes; a retry re-runs. B. Store deterministic refusals too; a retry gets the same
+refusal.
+Chosen: B. Transient failures (lock timeout, serialization failure, no connection) are never stored.
+Why: with A, the meaning of a key changes over time. A transfer refused for insufficient funds could succeed on a
+retry an hour later, after money arrived, and the client that retried "the same request" has now moved money it
+was told it couldn't. With B, a key has one answer forever, and a client that wants to try again uses a new key.
+`StoredOutcomesTest` shows a refusal stored and a transient failure not stored.
+Revisit if: product owners wanted automatic "retry until funds arrive", which belongs in a client, not in the key.
+
+## L-D-8  Retry the whole transaction, outside it, with a cap            (recorded 2026-12-07)
+
+Question: where do retries happen, and how many?
+Options: A. Retry single statements inside the transaction. B. Roll back and run the whole attempt again in a new
+transaction, from a loop outside it.
+Chosen: B: at most 8 attempts within 3 s, full-jitter backoff (5 ms base, 200 ms cap). Only conflicts are retried
+(`40001`, `40P01`, an account `55P03`, an optimistic conflict); a statement timeout or a lost connection answers `503`
+at once, and anything else is a bug.
+Why: after a serialization failure or deadlock, PostgreSQL has already rolled the transaction back; nothing inside it
+can continue. The loop is plain code around a `TransactionTemplate`, so there is no `@Transactional`
+self-invocation trap where a retry silently runs without a transaction. The cap turns a hot row into fast `503`s
+instead of a pile-up. `RetryPolicyTest` covers the classification, the cap and the jitter.
+Revisit if: the week-6 benchmark shows the cap giving up too early, or holding connections too long.
+
+## L-D-12  Money is a BIGINT of minor units, capped at 10^12             (recorded 2026-12-07)
+
+Question: what type holds money?
+Options: A. `BIGINT` minor units (paise, cents). B. `NUMERIC`. C. floating point.
+Chosen: A, with request amounts limited to 1 to 10^12.
+Why: integers are exact, fast, and the same in Java (`long`) and PostgreSQL. Floating point can't represent 0.10
+exactly. The cap keeps every amount, and any sum a client is likely to do, below 2^53, the largest integer a
+JavaScript `number` holds exactly, so a JSON client can't silently round a balance.
+Revisit if: a currency needed more than two decimals of precision, or amounts above 10^12 minor units.
+
+## L-D-13  Tests run on a real PostgreSQL 16 (Testcontainers), not H2    (recorded 2026-12-07)
+
+Question: what database do the tests use?
+Options: A. Testcontainers with the same PostgreSQL image as production. B. H2 in PostgreSQL mode.
+Chosen: A.
+Why: the behaviour the project is about doesn't exist in H2. Under SERIALIZABLE, a duplicate claim that overlaps the
+original gets `40001` instead of 0 rows
+(`SerializableStrategyTest.aDuplicateOverlappingTheOriginalGets40001AndReplaysOnTheRetry`).
+The zero-sum rule is a deferred constraint trigger that fires at COMMIT. The app's role is refused `UPDATE` on the
+journal by privileges (`LedgerAppRoleTest`). Lock timeouts, deadlock detection and SSI's predicate locks are all
+PostgreSQL's own. A green test on H2 would prove nothing about any of them.
+Revisit if: never, for this project. The price is Docker on every machine that runs the tests.
+
+## L-D-16  OPTIMISTIC keeps its version check, though money doesn't need it  (recorded 2026-12-07)
+
+Question: the guarded update re-checks status and funds in SQL and changes the balance relative to itself. Is
+`version = :expected` needed?
+Options: A. Keep it. B. Drop it and save some conflicts.
+Chosen: A.
+Why: a mutant with the version check removed kept every balance right; only a test counting attempts noticed (W2.3).
+So the version check isn't what protects the money. What it protects is every other decision the code made from the
+row it read, including rules added later that the `UPDATE` doesn't repeat. Dropping it would make each new rule a
+silent race.
+Revisit if: a benchmark showed version conflicts dominating, with no rule depending on the read.
+
+## L-D-17  The third strategy is SERIALIZABLE, though REPEATABLE READ passes every test  (recorded 2026-12-07)
+
+Question: the SERIALIZABLE strategy run at REPEATABLE READ passed every test (W2.4). Why keep SERIALIZABLE?
+Options: A. SERIALIZABLE. B. REPEATABLE READ.
+Chosen: A.
+Why: today every row a transfer decides on is also a row it writes, so first-updater-wins already catches every
+conflict, and the two levels can't be told apart. A rule that reads rows it doesn't write, such as a daily limit
+summed from today's entries, would allow write skew at REPEATABLE READ: two transfers each pass the limit and
+together break it. SERIALIZABLE catches that. The strategy exists to show the database proving correctness, so it
+should keep doing so when such a rule arrives.
+Open: under SERIALIZABLE, reading two accounts from a small table takes a predicate lock on the whole table (a
+sequential scan; seen in `pg_locks`), which makes most concurrent transfers conflict (design.md, section 7). To
+decide before the week-6 benchmark.
+Revisit if: write skew were ruled out by design, or the benchmark made SERIALIZABLE's retry rate unacceptable.
