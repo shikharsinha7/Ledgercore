@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W2.1 (concurrency tests)   Last updated: 2026-12-07
+Project: LedgerCore   Step: W2.2 (the naive mutant)   Last updated: 2026-12-07
 
 ## Checkpoint gates
 
@@ -30,8 +30,8 @@ Project: LedgerCore   Step: W2.1 (concurrency tests)   Last updated: 2026-12-07
 | W1.3 | `feat(api): POST /v1/transfers with problem+json error mapping` | done |
 | W1.4 | `test(posting): rejections are stored, transient errors are not` | done |
 | W2.1 | `test(concurrency): simultaneous duplicates, ping-pong and single-account debit tests` | done |
-| W2.2 | `test(mutants): add NaiveStrategy and show lost updates break reconciliation` | next |
-| W2.3 | `feat(posting): add OPTIMISTIC strategy with version guard and jittered retry` | |
+| W2.2 | `test(mutants): add NaiveStrategy and show lost updates break reconciliation` | done |
+| W2.3 | `feat(posting): add OPTIMISTIC strategy with version guard and jittered retry` | next |
 | W2.4 | `feat(posting): add SERIALIZABLE strategy with 40001 retry` | |
 | W3 | invariant suite, scarce funds, mutants, first DECISIONS; tag `v0.1-core` | |
 | W4 | holds, expiry sweeper, reversals, reconciliation | |
@@ -65,16 +65,18 @@ Project: LedgerCore   Step: W2.1 (concurrency tests)   Last updated: 2026-12-07
 | 2026-12-06 | GitHub | W1.2 to W1.4 pushed; `main` compared with the W1.4 snapshot | identical |
 | 2026-12-07 | Build sandbox | W2.1: `ConcurrencyTest` 4 times in a row | green every time, 16–29 s |
 | 2026-12-07 | Build sandbox | W2.1: 5 code mutants (lock in request order, no row lock, no key claim, no hash check, no funds check) | 5 of 5 caught |
+| 2026-12-07 | Build sandbox | W2.2: `NaiveStrategyTest` 3 times | PESSIMISTIC consistent every time; NAIVE about 2,700 inconsistencies each time, customer total 400,572 / 399,823 / 398,584 instead of 400,000 |
 
 ## This step
 
-Done:      `ConcurrencyTest`: requests released together through a barrier. 16 copies of one request (100 rounds:
-           one posts, 15 replay its answer); 16 different requests on one key (one runs, 15 refused); 8 threads
-           sending money both ways between two accounts (2,400 transfers, no deadlock, no retry); 50 debits against
-           one balance (exactly 10 post, 40 refused, no error). Two test helpers: `Concurrently` (the barrier) and
-           `CountingStrategy` (counts attempts, deadlocks, serialization failures and lock timeouts).
-Next:      W2.2: the `NaiveStrategy` mutant (read the balance, compute in Java, write it back) and a test that shows
-           its lost updates break reconciliation while PESSIMISTIC, under the same load, doesn't.
+Done:      `mutants/NaiveStrategy`, the classic wallet bug kept as a control: it reads balances without locking them
+           and writes back an absolute balance computed in Java. `NaiveStrategyTest` runs the same load (8 threads,
+           1,600 transfers among 4 accounts) through PESSIMISTIC and through the naive one: PESSIMISTIC stays
+           consistent; the naive one loses updates, and reconciliation reports balances that differ from their
+           journal and broken `balance_after` chains, though every request was answered 201. To make the mutant
+           possible, `PessimisticStrategy` exposes one more step, `applyLine`, as a protected method.
+Next:      W2.3: the OPTIMISTIC strategy (version-guarded update, retried on conflict) and the posting tests run for
+           both strategies.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL

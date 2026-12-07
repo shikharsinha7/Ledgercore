@@ -40,8 +40,9 @@ import tools.jackson.databind.json.JsonMapper;
  * </ol>
  * A rejected transfer stores its answer with the key and commits, so the same key always gets the same answer.
  *
- * <p>{@link #lockAccounts} and {@link #findRejection} are protected so a test can replace one step and see what the
- * rest of the system does about it (an injected database error, a missing check).
+ * <p>{@link #lockAccounts}, {@link #findRejection} and {@link #applyLine} are protected so a test can replace one step
+ * and see what the rest of the system does about it: an injected database error, a missing check, or a deliberately
+ * wrong version of the step (the mutants in {@code src/test}).
  */
 @Component
 public class PessimisticStrategy implements PostingStrategy {
@@ -143,6 +144,14 @@ public class PessimisticStrategy implements PostingStrategy {
         return TransferRules.check(command, lockedAccounts);
     }
 
+    /**
+     * Changes one locked account's balance by {@code delta}, relative to whatever it is now ({@code post_line}), and
+     * returns the new balance and version for the entry.
+     */
+    protected BalanceChange applyLine(AccountRow account, long delta) {
+        return accounts.postLine(account.id(), delta);
+    }
+
     /** Stores the problem as the key's answer. The transaction then commits: the key and its answer are kept. */
     private Rejected reject(TransferCommand command, Problem problem) {
         String body = json.writeValueAsString(problem);
@@ -162,7 +171,7 @@ public class PessimisticStrategy implements PostingStrategy {
         List<PostedTransfer.Entry> entries = new ArrayList<>();
         for (AccountRow account : lockedAccounts) {
             long amount = account.id() == from.id() ? -command.amountMinor() : command.amountMinor();
-            BalanceChange change = accounts.postLine(account.id(), amount);
+            BalanceChange change = applyLine(account, amount);
             journal.insertEntry(transactionId, account.id(), command.currency(), change.version(), amount,
                     change.balanceMinor());
             entries.add(new PostedTransfer.Entry(account.id(), change.version(), amount, change.balanceMinor()));
