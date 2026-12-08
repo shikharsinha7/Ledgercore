@@ -10,8 +10,8 @@ locks, journal entries, an outbox event, idempotency keys with replay, and retri
 (row locks, version checks, SERIALIZABLE). Randomized concurrent runs, with retries and reused keys mixed in, check
 every invariant and every answer under each strategy, and five deliberately broken strategies each fail them, for the
 reason predicted. Week 4 is under way: holds can be authorized, captured (all or part), voided or left to
-expire, and capture, void and expiry racing for one hold have exactly one winner. Reversals and reconciliation are
-next.
+expire, and capture, void and expiry racing for one hold have exactly one winner. A posted transaction can be
+reversed, once. Reconciliation is next.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
@@ -65,11 +65,15 @@ In short:
 - Every account's balance equals the sum of its journal entries, and the journal can't be changed or deleted.
 - One idempotency key has at most one effect, and always gets the same answer. A key reused for a different request
   is refused.
-- No customer account is overdrawn.
+- No customer account is overdrawn, and money a hold reserves can't be spent elsewhere.
+- A hold ends exactly once (captured, voided or expired), and is charged at most once.
+- A transaction is reversed at most once, by entries that exactly negate it.
 - Every posting writes exactly one outbox event, in the same transaction.
 
 And what it doesn't: a client that retries with a *new* key has sent a new request, and it runs. There is no
-currency conversion, and no reversals or reconciliation yet (week 4). The full list is at the end of
+currency conversion, and no reconciliation job yet (week 4). A reversal can't take back money the receiver has
+already spent: it's refused with `INSUFFICIENT_FUNDS`, a business rule (a real system might instead let that account
+go negative and chase the debt). The full list is at the end of
 [docs/invariants.md](docs/invariants.md).
 
 ## Run it
@@ -158,6 +162,8 @@ notes (what breaks first at 10x and 100x) come in week 6.
 | `POST /v1/holds` | Reserves money on an account until the hold is captured, voided or expires (1 minute to 7 days); needs an `Idempotency-Key` |
 | `POST /v1/holds/{id}/capture` | Charges a hold, all of it or part, into another account; needs an `Idempotency-Key` |
 | `POST /v1/holds/{id}/void` | Releases a hold without charging it; needs an `Idempotency-Key` |
+| `GET /v1/transactions/{id}` | A posted transaction, its entries, and whether it has been reversed |
+| `POST /v1/transactions/{id}/reverse` | Undoes a transaction with a new one that negates it, at most once; needs an `Idempotency-Key` |
 
 Errors are `application/problem+json` with a `code`, such as `INSUFFICIENT_FUNDS`, `IDEMPOTENCY_KEY_REUSED`,
 `REQUEST_IN_PROGRESS` or `TRY_AGAIN`. The full contract is in [docs/design.md](docs/design.md), section 6.
@@ -170,13 +176,14 @@ src/main/java/.../ledgercore/
   posting/        the transfer: retry loop, the three strategies, rules, repositories, and the key steps every
                   money-moving request shares
   holds/          reserving money: authorize, capture, void, and the expiry sweeper
+  reversal/       undoing a posted transaction
   idempotency/    claiming keys and storing answers
   outbox/         the transaction.posted event
   config/, domain/
 src/main/resources/db/migration/   the schema (V1) and the database roles (V2)
 src/test/java/.../ledgercore/
   schema/         what the database itself refuses
-  posting/, idempotency/, holds/, api/     behaviour, per strategy where it matters
+  posting/, idempotency/, holds/, reversal/, api/     behaviour, per strategy where it matters
   invariants/     the randomized suite and the invariant checker
   mutants/        deliberately broken strategies the tests must catch
 docs/             design, invariants, failure modes, status

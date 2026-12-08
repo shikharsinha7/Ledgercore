@@ -25,6 +25,8 @@ public enum ErrorCode {
     ACCOUNT_NOT_FOUND(404),
     /** The hold doesn't exist, or belongs to another tenant. */
     HOLD_NOT_FOUND(404),
+    /** The transaction doesn't exist, or belongs to another tenant. */
+    TRANSACTION_NOT_FOUND(404),
     /** The source account's available money (balance minus held) is less than the amount. */
     INSUFFICIENT_FUNDS(422),
     /** An account's currency differs from the transfer's. LedgerCore never converts currencies. */
@@ -39,6 +41,10 @@ public enum ErrorCode {
     HOLD_EXPIRED(409),
     /** A capture asked for more than the hold reserved. */
     AMOUNT_EXCEEDS_HOLD(422),
+    /** The transaction has been reversed already: a transaction is reversed at most once. */
+    ALREADY_REVERSED(409),
+    /** The transaction is itself a reversal. To move the money again, post a new transfer. */
+    NOT_REVERSIBLE(422),
 
     // ----- answers about the key or the moment, never stored -----
 

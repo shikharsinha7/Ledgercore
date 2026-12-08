@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W4.3 (holds: expiry sweeper and race test)   Last updated: 2026-12-07
+Project: LedgerCore   Step: W4.4 (reversals)   Last updated: 2026-12-07
 
 ## Checkpoint gates
 
@@ -40,8 +40,8 @@ Project: LedgerCore   Step: W4.3 (holds: expiry sweeper and race test)   Last up
 | W4.1 | `feat(holds): authorize and void with conditional status transitions` | done |
 | W4.2 | `feat(holds): capture (full or partial) with account-first lock order` | done |
 | W4.3 | `feat(holds): expiry sweeper and capture-void-expire race test` | done |
-| W4.4 | `feat(reversal): compensating transactions, one per original` | next |
-| W4.5 | `feat(reconcile): snapshot-isolated reconciliation job with exception records` | |
+| W4.4 | `feat(reversal): compensating transactions, one per original` | done |
+| W4.5 | `feat(reconcile): snapshot-isolated reconciliation job with exception records` | next |
 | W5 | outbox, Kafka, webhooks, API-key auth, crash test | |
 | W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | |
 
@@ -101,16 +101,18 @@ Project: LedgerCore   Step: W4.3 (holds: expiry sweeper and race test)   Last up
 | 2026-12-07 | Build sandbox | W4.3: `HoldRaceTest` 5 times (150 rounds each, a new seed each run) | the race had exactly one winner every round in all 5. The first run was red anyway: its setup funded Alice with a fixture posting, which writes no outbox event, and the invariant check reported it (L-INV-11). With the setup funding through the service, green 4 times out of 4. Sandbox, not a benchmark: of 150 rounds, capture won 21 to 29, expiry 34 to 51, void 73 to 91 |
 | 2026-12-07 | Build sandbox | W4.3: `./mvnw verify` in a clean folder with an empty Maven cache | 347 tests green |
 | 2026-12-07 | Build sandbox | W4.3: 12 code mutants (expiry flip and capture flip judging the deadline with `now()`; expiry flip without its deadline, without `status = 'ACTIVE'`; no release; account not locked first; one failure ending the pass; no `hold.expired` event; candidates without the deadline; the schedule off unless asked; the void flip and the capture flip without `status = 'ACTIVE'`, against `HoldRaceTest` alone) | 11 of 12 caught. Both `now()` mutants failed exactly the two tests written for them, and `HoldRaceTest` alone caught both race mutants: the second flip went through, its release took `held_minor` below zero, and the `held_minor >= 0` CHECK refused it (a backstop that works here because each round has one active hold). The survivor was expected: without the deadline the candidate query returns every ACTIVE hold, the flip still refuses those not due, so only the work per pass changes |
+| 2026-12-07 | Build sandbox | W4.4: `./mvnw verify` in a clean folder with an empty Maven cache | 367 tests green |
+| 2026-12-07 | Build sandbox | W4.4: 14 code mutants (no look-up for an earlier reversal; no `ON CONFLICT`; a reversal reversible; no funds rule; the funds rule on the wrong side; no ACTIVE rule; the original found without the tenant; lines not negated; no event; the answer's amount; `GET` never showing `reversed`; any body field allowed; the hash ignoring the description; the L-INV-13 query never firing) | 14 of 14 caught. Without the look-up, a second reversal is told `INSUFFICIENT_FUNDS`, because the first one took the money back. Reading that list showed one of my tests didn't test what its name said (its setup gave the receiver money again); it was renamed to what it checks, `aSecondReversalIsRefusedEvenWhenTheReceiverCouldPayAgain`, and passes. `ON CONFLICT` can't be reached through the service (the look-up always comes first), so it has a direct test, which is the one that caught its removal |
 
 ## This step
 
-Done:      Holds expire. `ExpirySweeper` finds ACTIVE holds past their deadline with a plain read, then expires each
-           in its own transaction the way a void works (account locked first, conditional flip, release only if the
-           flip returned the hold); `ExpirySweepSchedule` runs a pass every 5 s, and is off in the tests. Capture,
-           void and expiry race for one hold in `HoldRaceTest`: 150 rounds with random delays around the deadline,
-           exactly one winner every round, each of the three winning some rounds. Two tests make a lock wait cross a
-           hold's deadline, so judging it with `now()` instead of `clock_timestamp()` would fail them.
-Next:      W4.4: reversals, one per original.
+Done:      A posted transaction can be reversed (`POST /v1/transactions/{id}/reverse`), once, by a new `REVERSAL`
+           transaction whose entries negate it; `GET /v1/transactions/{id}` shows its entries and whether it has been
+           reversed. Under the original's account locks the service looks for an earlier reversal first, so a second
+           reversal says `409 ALREADY_REVERSED`; then the transfer rules; then the insert, with
+           `ON CONFLICT (reverses_transaction_id) DO NOTHING` as the database's last word. Two keys reversing one
+           transaction at once, 40 rounds: one posts, one is refused, never a database error.
+Next:      W4.5: the reconciliation job.
 Blocked:   Nothing.
 Not run yet: CI for this commit, and the nightly workflow. Tag `v0.1-core` on the W3.4 commit (CI #17 is green): mine
            to push.

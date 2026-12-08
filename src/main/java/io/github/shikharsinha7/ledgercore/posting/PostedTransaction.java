@@ -16,11 +16,13 @@ import java.util.UUID;
  *             {"account_id":3,"account_seq":17,"amount_minor":30000,"balance_after_minor":130000}]}
  * </pre>
  *
- * A capture adds {@code hold_id}. Fields that don't apply are left out of the JSON.
+ * A capture adds {@code hold_id}, a reversal {@code reverses_transaction_id}. Fields that don't apply are left out of
+ * the JSON.
  *
  * @param amountMinor how much moved: what left the source account
  * @param description left out of the JSON when there is none
  * @param holdId      the hold a {@code HOLD_CAPTURE} charged; null for any other kind
+ * @param reversesTransactionId the transaction a {@code REVERSAL} undoes; null for any other kind
  * @param entries     one per account, in account id order (the order they were locked and posted in)
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -32,18 +34,25 @@ public record PostedTransaction(
         @JsonProperty("currency") String currency,
         @JsonProperty("description") String description,
         @JsonProperty("hold_id") UUID holdId,
+        @JsonProperty("reverses_transaction_id") UUID reversesTransactionId,
         @JsonProperty("entries") List<Entry> entries) {
 
     public static PostedTransaction ofTransfer(UUID transactionId, TransactionKind kind, TransferCommand command,
                                                List<Entry> entries) {
         return new PostedTransaction(transactionId, "POSTED", kind, command.amountMinor(), command.currency(),
-                command.description(), null, List.copyOf(entries));
+                command.description(), null, null, List.copyOf(entries));
     }
 
     public static PostedTransaction ofCapture(UUID transactionId, UUID holdId, long capturedMinor, String currency,
                                               List<Entry> entries) {
         return new PostedTransaction(transactionId, "POSTED", TransactionKind.HOLD_CAPTURE, capturedMinor, currency,
-                null, holdId, List.copyOf(entries));
+                null, holdId, null, List.copyOf(entries));
+    }
+
+    public static PostedTransaction ofReversal(UUID transactionId, UUID originalId, long movedMinor, String currency,
+                                               String description, List<Entry> entries) {
+        return new PostedTransaction(transactionId, "POSTED", TransactionKind.REVERSAL, movedMinor, currency,
+                description, null, originalId, List.copyOf(entries));
     }
 
     /** One journal line, as written. */

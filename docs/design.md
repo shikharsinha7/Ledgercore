@@ -178,6 +178,13 @@ different hold is a reused key. Every hold request needs an `Idempotency-Key` an
 in-flight answers as a transfer; a key is one request whatever the endpoint, so a transfer's key can't be reused for a
 hold.
 
+**Transactions and reversals.** `GET /v1/transactions/{id}` answers with the header (`transaction_id`, `kind`,
+`description`, `hold_id` or `reverses_transaction_id` where they apply, `created_at`), its `entries`, and `reversed`
+(with `reversed_by` when true), derived from whether a reversal exists. `POST /v1/transactions/{id}/reverse` takes an
+optional body, `{description?}`, and answers `201` with the reversal, shaped like a transfer's answer plus
+`reverses_transaction_id`. A second reversal is `409 ALREADY_REVERSED`; reversing a reversal is
+`422 NOT_REVERSIBLE`; another tenant's transaction is `404 TRANSACTION_NOT_FOUND`, like a missing one.
+
 **Creating an account takes no `Idempotency-Key`** (changed in week 1; the plan had it optional). It moves no money,
 and a key that's optional is a key clients forget. A client that may retry a create sends an `external_ref`, unique per
 tenant: the retry gets `409 EXTERNAL_REF_TAKEN` naming the account that already exists, and creates nothing.
@@ -220,7 +227,7 @@ meaning changes the hash. Headers other than the key do not count.
 | 409 | `HOLD_NOT_ACTIVE`, `HOLD_EXPIRED`, `ALREADY_REVERSED` | State conflict | yes |
 | 409 | `EXTERNAL_REF_TAKEN` | Account creation: the tenant already has an account with this `external_ref` | no |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | Same key, different payload | no |
-| 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `ACCOUNT_NOT_ACTIVE`, `SAME_ACCOUNT`, `AMOUNT_EXCEEDS_HOLD` | Business rejection | yes |
+| 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `ACCOUNT_NOT_ACTIVE`, `SAME_ACCOUNT`, `AMOUNT_EXCEEDS_HOLD`, `NOT_REVERSIBLE` | Business rejection | yes |
 | 500 | `INTERNAL` | Includes a CHECK violation, which means the code missed a rule the database caught | no |
 | 503 | `TRY_AGAIN` | Retries ran out, or the database is unavailable | no |
 
@@ -365,10 +372,16 @@ left for the next pass. Every running app sweeps; two sweepers on one hold are a
 The sweeper is not needed for correctness: capture refuses a hold past its deadline by itself, so a late sweep only
 delays the release. `ledger.holds.sweep=false` switches the schedule off, which the tests do.
 
-**Reversals.** A new `REVERSAL` transaction whose entries negate the original's, on the same accounts.
-`ON CONFLICT (reverses_transaction_id) DO NOTHING RETURNING id` returns no row for a second reversal, and the service
-stores `409 ALREADY_REVERSED`. A reversal can fail with `INSUFFICIENT_FUNDS` if the receiver has already spent the
-money; the README states that as a business rule.
+**Reversals.** A new `REVERSAL` transaction whose entries negate the original's, on the same accounts, run through
+`KeyedRequests` with row locks like a hold. `ReversalService.reverse` finds the original and its lines without a lock,
+locks its accounts lowest id first, then asks whether a reversal already exists. That read is final: every reversal
+of this original locks these same accounts, so none can be running. It comes before the funds rule on purpose, so a
+second reversal says `409 ALREADY_REVERSED` even when the money has since been spent. Then the rules (accounts
+ACTIVE, every customer debited can pay), and only then the header, with
+`ON CONFLICT (reverses_transaction_id) DO NOTHING RETURNING id`: the unique constraint has the last word, and no row
+back is answered `ALREADY_REVERSED` too, without an error that would abort the transaction before the answer could be
+stored. A reversal can fail with `INSUFFICIENT_FUNDS` if the receiver has already spent the money; the README states
+that as a business rule. A reversal is never reversed; a capture can be, and its hold stays `CAPTURED`.
 
 **Events.** The outbox row is inserted in the same transaction as the posting, so both exist or neither does. One
 publisher is active at a time, elected with `pg_try_advisory_lock` on a dedicated connection. It claims rows with

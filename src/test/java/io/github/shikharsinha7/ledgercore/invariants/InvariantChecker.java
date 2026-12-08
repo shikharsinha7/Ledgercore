@@ -13,7 +13,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * <p>Not here, because something stronger already guarantees them: L-INV-7 (append-only triggers and the app role's
  * privileges; the schema tests), L-INV-14 (a composite foreign key) and L-INV-15 (column types). L-INV-6 and the
  * "same answer" half of L-INV-5 are about what each request got back, so the randomized suite checks them from the
- * outcomes. L-INV-12 and 13 come with webhooks and reversals.
+ * outcomes. L-INV-12 comes with webhooks.
  *
  * <p>Every query is limited to one tenant (each test has its own) and reaches entries through the tenant's accounts,
  * so it reads that tenant's rows only, however much the shared test database holds.
@@ -50,6 +50,7 @@ public final class InvariantChecker {
         found.addAll(balanceAfterChainsHold(jdbc, tenant));
         found.addAll(heldMatchesActiveHolds(jdbc, tenant));
         found.addAll(holdsAreChargedOnceAndAsRecorded(jdbc, tenant));
+        found.addAll(reversalsExactlyNegateTheirOriginals(jdbc, tenant));
         found.addAll(onePostedEventPerTransaction(jdbc, tenant));
         return found;
     }
@@ -177,6 +178,24 @@ public final class InvariantChecker {
                 WHERE h.tenant_id = :tenant AND e.amount_minor IS DISTINCT FROM -h.captured_minor
                 """));
         return found;
+    }
+
+    /**
+     * L-INV-13: per account, a reversal's entries and its original's add up to zero, so the pair together moved
+     * nothing. (At most one reversal per original is {@code UNIQUE (reverses_transaction_id)}'s job; the schema tests
+     * show it refusing a second.)
+     */
+    static List<String> reversalsExactlyNegateTheirOriginals(JdbcClient jdbc, UUID tenant) {
+        return list(jdbc, tenant, """
+                SELECT 'L-INV-13: reversal ' || r.id || ' and its original ' || r.reverses_transaction_id
+                       || ' leave ' || s.total || ' on account ' || s.account_id
+                FROM transactions r
+                CROSS JOIN LATERAL (SELECT account_id, SUM(amount_minor) AS total FROM entries
+                                    WHERE transaction_id IN (r.id, r.reverses_transaction_id)
+                                    GROUP BY account_id HAVING SUM(amount_minor) <> 0) s
+                WHERE r.tenant_id = :tenant AND r.kind = 'REVERSAL'
+                ORDER BY r.id, s.account_id
+                """);
     }
 
     /** L-INV-11: each transaction has exactly one transaction.posted event in the outbox. */

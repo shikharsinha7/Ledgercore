@@ -141,6 +141,27 @@ class InvariantCheckerTest {
         });
     }
 
+    /** A "reversal" that gives back 60 of a 100 transfer: the pair leaves 40 on each account. */
+    @Test
+    void aReversalThatDoesNotExactlyNegateItsOriginalIsReported() {
+        owner.rolledBack(tx -> {
+            UUID reversal = UUID.randomUUID();
+            tx.sql("""
+                    INSERT INTO transactions (id, tenant_id, kind, reverses_transaction_id)
+                    VALUES (:id, :tenant, 'REVERSAL', :original)
+                    """).param("id", reversal).param("tenant", tenant).param("original", aliceToBob).update();
+            LedgerFixtures.postLines(tx, reversal, "INR", Map.of(alice, 60L, bob, -60L));
+            tx.sql("""
+                    INSERT INTO outbox_events (tenant_id, aggregate_type, aggregate_id, event_type, payload)
+                    VALUES (:tenant, 'transaction', :id, 'transaction.posted', '{}')
+                    """).param("tenant", tenant).param("id", reversal.toString()).update();
+
+            String pair = "L-INV-13: reversal " + reversal + " and its original " + aliceToBob;
+            assertThat(InvariantChecker.checkWith(tx, tenant)).containsExactly(
+                    pair + " leave -40 on account " + alice, pair + " leave 40 on account " + bob);
+        });
+    }
+
     /**
      * A capture transaction for a hold still marked ACTIVE: a second capture of the same hold would look like this to
      * the hold's row. And a hold marked CAPTURED for more than its account was actually debited.

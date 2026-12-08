@@ -26,6 +26,8 @@ public final class RequestHasher {
     public static final String HOLD_VOID = "POST /v1/holds/{id}/void";
     /** Capturing a hold, likewise. */
     public static final String HOLD_CAPTURE = "POST /v1/holds/{id}/capture";
+    /** Reversing a transaction, likewise. */
+    public static final String REVERSE = "POST /v1/transactions/{id}/reverse";
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -71,6 +73,13 @@ public final class RequestHasher {
         fields.put("to_account_id", toAccountId);
         fields.put("amount_minor", amountMinor);
         return hash("POST /v1/holds/" + holdId + "/capture", fields);
+    }
+
+    /** The hash of a {@code POST /v1/transactions/{id}/reverse} request. {@code description} may be null. */
+    public static byte[] reverse(UUID transactionId, String description) {
+        Map<String, Object> fields = new TreeMap<>();
+        fields.put("description", description);
+        return hash("POST /v1/transactions/" + transactionId + "/reverse", fields);
     }
 
     /** @param endpoint method and path, for example {@code POST /v1/transfers} */
