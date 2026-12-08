@@ -19,7 +19,10 @@ import org.springframework.context.annotation.Import;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         // The expiry sweeper's schedule is off: a hold a test moves past its deadline must stay ACTIVE until the
         // test acts on it. ExpirySweeperTest calls the sweeper directly; ExpirySweepScheduleTest checks the schedule.
-        properties = {"ledger.holds.sweep=false", "ledger.admin-token=" + LedgerIntegrationTest.ADMIN_TOKEN})
+        // The outbox publisher's schedule is off too: the publisher tests run their own publishers on a database of
+        // their own, and a publisher here would be the one holding the lock.
+        properties = {"ledger.holds.sweep=false", "ledger.events.publish=false",
+                "ledger.admin-token=" + LedgerIntegrationTest.ADMIN_TOKEN})
 @Import(TestcontainersConfiguration.class)
 public @interface LedgerIntegrationTest {
 

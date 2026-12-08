@@ -4,35 +4,23 @@ import static io.github.shikharsinha7.ledgercore.support.TransferCommands.transf
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
-import io.github.shikharsinha7.ledgercore.TestcontainersConfiguration;
 import io.github.shikharsinha7.ledgercore.config.Transactions;
-import io.github.shikharsinha7.ledgercore.idempotency.IdempotencyRepository;
-import io.github.shikharsinha7.ledgercore.outbox.OutboxRepository;
-import io.github.shikharsinha7.ledgercore.posting.AccountRepository;
-import io.github.shikharsinha7.ledgercore.posting.JournalRepository;
-import io.github.shikharsinha7.ledgercore.posting.PessimisticStrategy;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Posted;
-import io.github.shikharsinha7.ledgercore.posting.RetryPolicy;
 import io.github.shikharsinha7.ledgercore.posting.TransferService;
 import io.github.shikharsinha7.ledgercore.reconcile.ReconciliationRepository.Run;
 import io.github.shikharsinha7.ledgercore.support.Db;
 import io.github.shikharsinha7.ledgercore.support.LedgerFixtures;
+import io.github.shikharsinha7.ledgercore.support.OwnDatabase;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
-import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The reconciliation job against a database of its own. Reconciliation checks the whole ledger, every tenant, and the
@@ -46,12 +34,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 class ReconciliationJobTest {
 
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(
-            DockerImageName.parse(TestcontainersConfiguration.POSTGRES_IMAGE))
-            .withDatabaseName("ledger").withUsername("ledger_owner").withPassword("ledger_owner_pw")
-            .withCommand("postgres", "-c", "fsync=off");
-
-    static DriverManagerDataSource app;
+    static OwnDatabase db;
 
     private Db owner;
     private LedgerFixtures ledger;
@@ -65,18 +48,12 @@ class ReconciliationJobTest {
 
     @BeforeAll
     static void startAndMigrate() {
-        POSTGRES.start();
-        Flyway.configure()
-                .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
-                .locations("classpath:db/migration")
-                .placeholders(Map.of("ledger_app_password", "recon_app_pw"))
-                .load().migrate();
-        app = new DriverManagerDataSource(POSTGRES.getJdbcUrl(), "ledger_app", "recon_app_pw");
+        db = OwnDatabase.start();
     }
 
     @AfterAll
     static void stop() {
-        POSTGRES.stop();
+        db.close();
     }
 
     /**
@@ -84,22 +61,12 @@ class ReconciliationJobTest {
      */
     @BeforeEach
     void anEmptyLedgerThenAFewTransfers() {
-        owner = Db.asOwner(POSTGRES);
-        owner.transaction(tx -> {
-            tx.sql("SET LOCAL session_replication_role = replica").update();   // the journal's triggers off
-            tx.sql("""
-                    TRUNCATE reconciliation_exceptions, reconciliation_runs, webhook_deliveries, processed_events,
-                             webhook_endpoints, outbox_events, idempotency_records, entries, transactions, holds,
-                             accounts, api_keys, tenants RESTART IDENTITY CASCADE
-                    """).update();
-        });
-        JdbcClient jdbc = JdbcClient.create(app);
-        Transactions transactions = new Transactions(new DataSourceTransactionManager(app));
-        transfers = new TransferService(new PessimisticStrategy(transactions, jdbc, new IdempotencyRepository(jdbc),
-                new AccountRepository(jdbc), new JournalRepository(jdbc), new OutboxRepository(jdbc),
-                JsonMapper.builder().build()), new RetryPolicy());
+        db.empty();
+        owner = db.owner();
+        JdbcClient jdbc = JdbcClient.create(db.app());
+        transfers = db.transfers();
         runs = new ReconciliationRepository(jdbc);
-        job = new ReconciliationJob(transactions, jdbc, runs);
+        job = new ReconciliationJob(new Transactions(new DataSourceTransactionManager(db.app())), jdbc, runs);
 
         ledger = new LedgerFixtures(owner);
         tenant = ledger.newTenant();

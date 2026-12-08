@@ -24,6 +24,13 @@ spring:
       # is always created with the password the app logs in with.
       ledger_app_password: ${LEDGER_APP_PASSWORD:ledger_app_pw}
 
+  task:
+    scheduling:
+      pool:
+        # The schedules (hold expiry, the outbox publisher) share these threads; with more than one, a slow round of
+        # one doesn't hold up the others.
+        size: 4
+
 management:
   endpoints:
     web:
@@ -47,3 +54,11 @@ ledger:
     sweep: true
     sweep-interval: 5s
     sweep-batch: 100
+  events:
+    # The outbox publisher: every poll-interval, the one running app that holds the publisher's lock sends unpublished
+    # outbox events to the sink, batch-size at a time, and marks them published. publish: false switches it off (the
+    # tests do, and drive publishers of their own). sink: log writes each event to the app's log.
+    publish: true
+    sink: log
+    poll-interval: 500ms
+    batch-size: 100

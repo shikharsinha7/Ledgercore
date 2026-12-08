@@ -11,8 +11,9 @@ locks, journal entries, an outbox event, idempotency keys with replay, and retri
 every invariant and every answer under each strategy, and five deliberately broken strategies each fail them, for the
 reason predicted. Week 4 added holds (authorized, then captured all or in part, voided, or left to expire; capture,
 void and expiry racing for one hold have exactly one winner), reversals (at most one per transaction), and a
-reconciliation job that checks every cached number against the journal and names what disagrees. Next: the outbox
-publisher, Kafka, webhooks, API keys and the crash test.
+reconciliation job that checks every cached number against the journal and names what disagrees. Week 5 so far: the
+outbox publisher, one running instance at a time (chosen by a PostgreSQL advisory lock), sending events to the app's
+log until Kafka arrives. Next: Kafka, webhooks, API keys and the crash test.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
@@ -42,7 +43,8 @@ client ──HTTP──► TransferController ──► TransferService: retry l
                                               ▼
             PostgreSQL 16: idempotency_records · accounts · transactions + entries · outbox_events
                                               ┆
-                                              ┆ week 5: outbox publisher → Kafka → webhooks
+                                              ▼
+                       OutboxPublisher (one instance at a time) → log; next: Kafka → webhooks
 ```
 
 One `POST /v1/transfers`, under the default strategy, in one transaction:
@@ -195,13 +197,13 @@ src/main/java/.../ledgercore/
   reversal/       undoing a posted transaction
   reconcile/      checking the cached numbers against the journal
   idempotency/    claiming keys and storing answers
-  outbox/         the transaction.posted event
+  outbox/         the events each posting writes, and the publisher that sends them on
   config/, domain/
 src/main/resources/db/migration/   the schema (V1), the database roles (V2), one more reconciliation finding (V3)
 src/test/java/.../ledgercore/
   schema/         what the database itself refuses
   posting/, idempotency/, holds/, reversal/, api/     behaviour, per strategy where it matters
-  reconcile/      the reconciliation job, on a database of its own
+  reconcile/, outbox/   the reconciliation job and the outbox publisher, each on a database of its own
   invariants/     the randomized suite and the invariant checker
   mutants/        deliberately broken strategies the tests must catch
 docs/             design, invariants, failure modes, status

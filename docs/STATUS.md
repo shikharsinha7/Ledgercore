@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W4.5 (reconciliation); week 4 done   Last updated: 2026-12-07
+Project: LedgerCore   Step: W5.1 (outbox publisher)   Last updated: 2026-12-08
 
 ## Checkpoint gates
 
@@ -42,7 +42,11 @@ Project: LedgerCore   Step: W4.5 (reconciliation); week 4 done   Last updated: 2
 | W4.3 | `feat(holds): expiry sweeper and capture-void-expire race test` | done |
 | W4.4 | `feat(reversal): compensating transactions, one per original` | done |
 | W4.5 | `feat(reconcile): snapshot-isolated reconciliation job with exception records` | done |
-| W5 | outbox, Kafka, webhooks, API-key auth, crash test | next |
+| W5.1 | `feat(outbox): transactional outbox with single-publisher poller` | done |
+| W5.2 | `feat(events): publish to Kafka with acks=all and idempotent producer` | next |
+| W5.3 | `feat(webhooks): consumer dedupe, signed deliveries, backoff and DEAD state` | |
+| W5.4 | `feat(auth): API-key authentication with tenant scoping` | |
+| W5.5 | `test(chaos): kill -9 mid-run, retry unknown requests, assert invariants` | |
 | W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | |
 
 ## Checks run
@@ -108,19 +112,25 @@ Project: LedgerCore   Step: W4.5 (reconciliation); week 4 done   Last updated: 2
 | 2026-12-07 | Build sandbox | W4.5: image build, `docker compose up`, then by hand with curl: deposit, a hold, a partial capture, a reversal and a second one, a 60 s hold left to expire, reconciliation with and without the admin token | as documented: 201, 201, 201 (balance 800 of 1,000, nothing held), 201 then `409 ALREADY_REVERSED`, the hold `EXPIRED` and `held_minor` back to 0 within 70 s, `401` without the token, `202` then `CLEAN` over 3 accounts; no error in the app log |
 | 2026-12-07 | Build sandbox | W4.5: every relative link in the README, DECISIONS.md and docs, and every `Test.method` they name, checked against the repo | no broken link or missing test |
 | 2026-12-07 | Build sandbox | Week 4: all 77 week-4 code mutants again on the final W4.5 code | 74 of 77 caught; the 3 survivors are the 3 explained at their steps (the sweeper's candidate query without its deadline; reconciliation without its snapshot, and without READ ONLY). Not re-run: the week-1 to week-3 mutants, whose definitions lived in earlier sandboxes; their targets are covered by the same tests, which all pass |
+| 2026-12-08 | GitHub Actions | CI runs #18 to #22 (W4.1 to W4.5), read from the Actions page | green, 5 to 7 minutes each |
+| 2026-12-08 | GitHub Actions | nightly-invariants #1, the first nightly run: started by its schedule about ten hours after its 02:00 IST slot (GitHub delays scheduled runs under load), on `main` after the W4.5 push | green in 33 min 16 s. Its timeout goes from 180 to 60 minutes |
+| 2026-12-08 | GitHub | W4.1 to W4.5 pushed; `main` compared with the W4.5 snapshot | identical |
+| 2026-12-08 | Build sandbox | W4.5 again in a new sandbox, before week 5: `./mvnw verify` | 384 tests green |
+| 2026-12-08 | Build sandbox | W5.1: `./mvnw verify` in a clean folder with an empty Maven cache | 396 tests green |
+| 2026-12-08 | Build sandbox | W5.1: 14 code mutants (claim without `FOR UPDATE SKIP LOCKED`, with `FOR UPDATE` but no `SKIP LOCKED`, without `ORDER BY id`; events never marked; marked before the sink has them; no election; a transaction-level lock; one batch per round; no wait after a failure; a wait that doesn't grow; a database failure keeping the old connection; the message without its payload; no `idle_session_timeout`; the schedule off unless asked) | 12 of 14 caught. The 2 survivors were predicted. Without `ORDER BY id` the plan (a bitmap scan of the partial index `outbox_unpublished_idx`) still returns rows in id order, so the order holds today by luck of the plan; `ORDER BY` makes it a guarantee. `idle_session_timeout` only matters when the network cuts a leader off, which no test here produces |
+| 2026-12-08 | Build sandbox | W5.1: image build, `docker compose up`, a tenant from `ops/dev-tenant.sql`, three transfers with curl | 201 three times; the app log shows "this instance is now the outbox publisher", then one line per event from `LogEventSink`, on a `scheduling-` thread; 0 of 3 outbox rows unpublished; 17 `ledger_app` connections (the pool's 16 and the publisher's own) |
 
 ## This step
 
-Done:      A reconciliation job checks every cached number against the journal: the journal sums to zero per
-           currency; balance, `held_minor` and `version` against what the journal and the holds say; sequences without
-           gaps; `balance_after` chains; one `transaction.posted` event per transaction. All seven checks run in one
-           `REPEATABLE READ READ ONLY` snapshot; findings are stored with both values and never corrected; a run ends
-           `CLEAN`, `DRIFT_FOUND` or `FAILED`. `POST /admin/reconcile` (202) and `GET /admin/reconciliation-runs/{id}`
-           need the admin token. A V3 migration adds the `JOURNAL_UNBALANCED` finding kind. DECISIONS.md has 16
-           entries. Week 4 is complete: holds, reversals and reconciliation.
-Next:      Week 5: the outbox publisher, Kafka, webhooks, API keys, and the `kill -9` crash test.
+Done:      The outbox publisher. Every running app has one; only the instance holding a session-level PostgreSQL
+           advisory lock sends, on a connection of its own outside the pool. A batch is one transaction: claim up to
+           100 unpublished events in id order with `FOR UPDATE SKIP LOCKED`, hand them to the sink, mark them
+           published, commit. A failed round marks nothing and the next waits longer (500 ms doubling to 30 s). For
+           now the sink is the app's log (`ledger.events.sink=log`). DECISIONS L-D-9. The publisher's tests run on a
+           database of their own (`support/OwnDatabase`, now also used by `ReconciliationJobTest`).
+Next:      W5.2: a Kafka sink (`acks=all`, idempotent producer), Kafka in Compose behind a profile, and the test that
+           pauses Kafka while transfers are posted.
 Blocked:   Nothing.
-Not run yet: CI for this commit, and the nightly workflow. Tag `v0.1-core` on the W3.4 commit (CI #17 is green): mine
-           to push.
+Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
            crash variant, webhooks on TaskRelay). The k6 scripts stay, because the benchmark table needs them.

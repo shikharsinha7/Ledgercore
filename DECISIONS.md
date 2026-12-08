@@ -99,6 +99,28 @@ self-invocation trap where a retry silently runs without a transaction. The cap 
 instead of a pile-up. `RetryPolicyTest` covers the classification, the cap and the jitter.
 Revisit if: the week-6 benchmark shows the cap giving up too early, or holding connections too long.
 
+## L-D-9  One outbox publisher at a time, chosen by an advisory lock     (recorded 2026-12-08)
+
+Question: every running app could publish the outbox. Should they all?
+Options: A. Every instance publishes, splitting the rows with `FOR UPDATE SKIP LOCKED`. B. One instance at a time:
+whoever holds a session-level advisory lock; the others keep trying.
+Chosen: B, with `SKIP LOCKED` kept as a second guard.
+Why: one sender hands events over in claim order, which for any one account is the order its postings committed
+(its row lock is held from before the outbox insert until commit).
+`OutboxPublisherTest.theEventsOfOneAccountAreSentInTheOrderItsPostingsCommitted` posts 200 transfers on one account
+from 8 threads, and its 201 events go out in `account_seq` order. With A, two senders could interleave one account's
+events within a partition. One sender is plenty at this volume. The lock needs no lease table or heartbeat: it lasts
+exactly as long as the holder's database session, and
+`OutboxPublisherTest.whenTheLeadersSessionDiesTheLockGoesWithItAndAnotherInstanceTakesOver` ends that session from
+outside and watches the other instance take over on its next round. `SKIP LOCKED` covers the case B should rule out:
+`OutboxPublisherTest.aSecondClaimSkipsTheRowsAnOpenClaimHolds`.
+Costs: the lock belongs to one connection, so the publisher keeps a direct connection of its own: outside the pool,
+and never behind PgBouncer in transaction pooling, which would hand each transaction a different server connection.
+A leader the network cut off (not crashed) keeps its session until PostgreSQL notices; `idle_session_timeout = 60s`
+on that session bounds the wait.
+Revisit if: one sender couldn't keep up. Then split the work (several locks, each owning a share of the aggregates) or
+read the write-ahead log instead (CDC, SCALING.md).
+
 ## L-D-11  Reconciliation reads one snapshot, `REPEATABLE READ READ ONLY`  (recorded 2026-12-07)
 
 Question: the checks run one after another while postings keep committing. At what isolation?
@@ -207,6 +229,8 @@ Why: "CLEAN" and "exactly these findings" are global statements; they can only b
 The cost is one more container start in CI, a few seconds. In that database the test can also turn the journal's
 triggers off to damage it in ways the app never could (a gap in a sequence, an unbalanced journal), which the shared
 database must never allow.
+Since week 5 the outbox publisher's tests work the same way, through the same helper (`support/OwnDatabase`), for the
+same reason: the publisher sends every tenant's events.
 Revisit if: CI time became a problem; then a separate PostgreSQL database in the same container would do.
 
 ## L-D-21  A third migration, for a finding V1 had no name for  (recorded 2026-12-07)

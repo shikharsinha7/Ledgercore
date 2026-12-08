@@ -385,12 +385,26 @@ back is answered `ALREADY_REVERSED` too, without an error that would abort the t
 stored. A reversal can fail with `INSUFFICIENT_FUNDS` if the receiver has already spent the money; the README states
 that as a business rule. A reversal is never reversed; a capture can be, and its hold stays `CAPTURED`.
 
-**Events.** The outbox row is inserted in the same transaction as the posting, so both exist or neither does. One
-publisher is active at a time, elected with `pg_try_advisory_lock` on a dedicated connection. It claims rows with
-`FOR UPDATE SKIP LOCKED`, sends them to Kafka (`acks=all`, idempotent producer, key = transaction id, topic
-`ledger.events`), waits for the ack, then marks them published. A crash between ack and mark sends the event again:
-delivery is at-least-once. Ordering is promised per account (the account lock is held from before the outbox insert
-until commit), not across transactions. With Kafka switched off, the outbox fills and nothing else changes.
+**Events.** The outbox row is inserted in the same transaction as the posting, so both exist or neither does.
+`OutboxPublisher` sends them on. Every running app has one, but only the instance holding a session-level advisory
+lock (`pg_try_advisory_lock`) sends, and it keeps a database connection of its own, outside the pool, because the lock
+belongs to the connection (DECISIONS L-D-9). One batch is one transaction on that connection: claim up to 100
+unpublished rows in id order with `FOR UPDATE SKIP LOCKED`, hand them to the sink, which returns only once every event
+is acknowledged, mark them published, commit. A crash between the acknowledgement and the commit sends them again:
+delivery is at-least-once, and consumers skip copies by `event_id`. A failed round marks nothing, and the next one
+waits, doubling from the poll interval (500 ms) up to 30 s. The publisher's session sets `idle_session_timeout` to 60 s,
+so a leader that the network cut off (rather than one that crashed, whose socket the OS closes) loses the lock within a
+minute. The message is a JSON envelope built from the row: `event_id`, `event_type`, `tenant_id`, `aggregate_type`,
+`aggregate_id`, `created_at` and the stored `payload`. The sink is chosen with `ledger.events.sink`: `log` writes each
+event to the app's log; Kafka arrives in the next step (`acks=all`, idempotent producer, key = the aggregate's id,
+topic `ledger.events`). With the sink down, the outbox fills and postings carry on.
+
+The publisher claims by `published_at IS NULL`, never from a remembered "last id sent": ids are handed out when a row
+is inserted, not when it commits, so a row with a smaller id can commit later than a bigger one, and a cursor would
+skip it for good. Order: an account's postings hold its row locked from before their outbox insert until commit, so
+one account's events are claimed, and sent, in its `account_seq` order. Kafka keeps order only within a partition, and
+the key is the aggregate's id, so consumers are promised order per transaction (or per hold); one that needs an
+account's order uses `account_seq`.
 
 **Webhooks.** The consumer inserts into `processed_events` and creates one delivery row per active endpoint in one
 database transaction, then commits the Kafka offset. The dispatcher claims due deliveries with `SKIP LOCKED`, POSTs
