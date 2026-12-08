@@ -9,6 +9,7 @@ import io.github.shikharsinha7.ledgercore.posting.PostingResult.KeyReused;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Posted;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Rejected;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Replayed;
+import io.github.shikharsinha7.ledgercore.posting.PostingResult.Succeeded;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.TryAgain;
 import io.github.shikharsinha7.ledgercore.posting.PostingStrategy;
 import io.github.shikharsinha7.ledgercore.posting.RetryPolicy;
@@ -81,6 +82,7 @@ public final class InvariantSuite {
         static Outcome of(PostingResult result) {
             String name = switch (result) {
                 case Posted posted -> "POSTED";
+                case Succeeded succeeded -> "SUCCEEDED";   // holds and reversals; the suite sends transfers only
                 case Replayed replayed -> "REPLAY";
                 case KeyReused reused -> "MISMATCH";
                 case Rejected rejected -> rejected.code().name();

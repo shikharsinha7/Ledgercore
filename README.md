@@ -9,7 +9,8 @@ concurrently, or interrupted by a crash in the middle of a write.
 locks, journal entries, an outbox event, idempotency keys with replay, and retries, under three concurrency strategies
 (row locks, version checks, SERIALIZABLE). Randomized concurrent runs, with retries and reused keys mixed in, check
 every invariant and every answer under each strategy, and five deliberately broken strategies each fail them, for the
-reason predicted. Next: holds, reversals and reconciliation.
+reason predicted. Week 4 is under way: holds can be authorized and voided; capture, expiry, reversals and
+reconciliation are next.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
@@ -67,7 +68,7 @@ In short:
 - Every posting writes exactly one outbox event, in the same transaction.
 
 And what it doesn't: a client that retries with a *new* key has sent a new request, and it runs. There is no
-currency conversion, and no holds, reversals or reconciliation yet (week 4). The full list is at the end of
+currency conversion, and no hold capture or expiry, reversals or reconciliation yet (week 4). The full list is at the end of
 [docs/invariants.md](docs/invariants.md).
 
 ## Run it
@@ -153,6 +154,8 @@ notes (what breaks first at 10x and 100x) come in week 6.
 | `POST /v1/accounts` | Creates a customer account (`currency`, optional `external_ref`) |
 | `GET /v1/accounts/{id}` | Balance, held and available money |
 | `POST /v1/transfers` | Moves money; needs an `Idempotency-Key` header |
+| `POST /v1/holds` | Reserves money on an account until the hold is voided (or, later, captured or expired); needs an `Idempotency-Key` |
+| `POST /v1/holds/{id}/void` | Releases a hold without charging it; needs an `Idempotency-Key` |
 
 Errors are `application/problem+json` with a `code`, such as `INSUFFICIENT_FUNDS`, `IDEMPOTENCY_KEY_REUSED`,
 `REQUEST_IN_PROGRESS` or `TRY_AGAIN`. The full contract is in [docs/design.md](docs/design.md), section 6.
@@ -162,14 +165,16 @@ Errors are `application/problem+json` with a `code`, such as `INSUFFICIENT_FUNDS
 ```
 src/main/java/.../ledgercore/
   api/            HTTP: controllers, request parsing, problem+json errors
-  posting/        the transfer: retry loop, the three strategies, rules, repositories
+  posting/        the transfer: retry loop, the three strategies, rules, repositories, and the key steps every
+                  money-moving request shares
+  holds/          reserving money: authorize and void
   idempotency/    claiming keys and storing answers
   outbox/         the transaction.posted event
   config/, domain/
 src/main/resources/db/migration/   the schema (V1) and the database roles (V2)
 src/test/java/.../ledgercore/
   schema/         what the database itself refuses
-  posting/, idempotency/, api/     behaviour, per strategy where it matters
+  posting/, idempotency/, holds/, api/     behaviour, per strategy where it matters
   invariants/     the randomized suite and the invariant checker
   mutants/        deliberately broken strategies the tests must catch
 docs/             design, invariants, failure modes, status

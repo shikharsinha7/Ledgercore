@@ -6,11 +6,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.shikharsinha7.ledgercore.LedgerIntegrationTest;
 import io.github.shikharsinha7.ledgercore.config.Transactions;
 import io.github.shikharsinha7.ledgercore.domain.ErrorCode;
+import io.github.shikharsinha7.ledgercore.holds.HoldService;
 import io.github.shikharsinha7.ledgercore.idempotency.IdempotencyRepository;
 import io.github.shikharsinha7.ledgercore.outbox.OutboxRepository;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Posted;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Rejected;
+import io.github.shikharsinha7.ledgercore.posting.PostingResult.Succeeded;
 import io.github.shikharsinha7.ledgercore.support.Db;
+import io.github.shikharsinha7.ledgercore.support.HoldCommands;
 import io.github.shikharsinha7.ledgercore.support.LedgerChecks;
 import io.github.shikharsinha7.ledgercore.support.LedgerFixtures;
 import java.util.List;
@@ -38,6 +41,8 @@ class OptimisticStrategyTest {
 
     @Autowired
     TransferService other;   // the app's own service: the "someone else" who changes the account in between
+    @Autowired
+    HoldService holds;
     @Autowired
     RetryPolicy retryPolicy;
     @Autowired
@@ -132,6 +137,38 @@ class OptimisticStrategyTest {
         assertThat(optimistic.attempts).hasValue(2);
         assertThat(ledger.balance(alice)).isEqualTo(100);
         assertThat(checks.inconsistencies(tenant)).isEmpty();
+    }
+
+    /**
+     * A hold reserves 900 of Alice's 1,000 after our read. Authorizing raises {@code held_minor} but not
+     * {@code version} (version is the entry sequence), so the version check passes: the funds guard in the update is
+     * what refuses it. The retry reads 100 available and refuses our 300 for good. Without the funds guard the update
+     * would go through and the no-overdraft CHECK would refuse it instead: a {@code 500}, not an answer.
+     */
+    @Test
+    void aHoldAuthorizedBetweenTheReadAndTheWriteIsCaughtByTheFundsGuard() {
+        long alicesVersion = version(alice);
+        Variant optimistic = new Variant(() -> authorizeElsewhere(alice, 900));
+
+        PostingResult result = new TransferService(optimistic, retryPolicy).transfer(transfer(tenant, alice, bob, 300));
+
+        assertThat(result).isInstanceOf(Rejected.class);
+        assertThat(((Rejected) result).code()).isEqualTo(ErrorCode.INSUFFICIENT_FUNDS);
+        assertThat(optimistic.attempts).hasValue(2);
+        assertThat(version(alice)).as("the hold didn't bump version").isEqualTo(alicesVersion);
+        assertThat(ledger.balance(alice)).isEqualTo(1_000);
+        assertThat(checks.inconsistencies(tenant)).isEmpty();
+    }
+
+    /** Authorizes a hold through the real service, on another thread (see {@link #runElsewhere}). */
+    private void authorizeElsewhere(long account, long amount) {
+        try {
+            PostingResult result = elsewhere.submit(() -> holds.authorize(HoldCommands.authorize(tenant, account, amount)))
+                    .get(5, TimeUnit.SECONDS);
+            assertThat(result).isInstanceOf(Succeeded.class);
+        } catch (Exception e) {
+            throw new IllegalStateException("the hold in between failed", e);
+        }
     }
 
     /**

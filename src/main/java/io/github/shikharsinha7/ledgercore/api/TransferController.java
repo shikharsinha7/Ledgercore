@@ -1,8 +1,5 @@
 package io.github.shikharsinha7.ledgercore.api;
 
-import static io.github.shikharsinha7.ledgercore.domain.ErrorCode.INVALID_REQUEST;
-import static io.github.shikharsinha7.ledgercore.domain.ErrorCode.MISSING_IDEMPOTENCY_KEY;
-
 import io.github.shikharsinha7.ledgercore.posting.PostingResult;
 import io.github.shikharsinha7.ledgercore.posting.TransferService;
 import java.util.UUID;
@@ -24,8 +21,6 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class TransferController {
 
-    static final int MAX_KEY_LENGTH = 255;
-
     private final TransferService transfers;
     private final TransferResponses responses;
 
@@ -39,13 +34,7 @@ public class TransferController {
                                            @RequestHeader(name = TransferResponses.IDEMPOTENCY_KEY, required = false)
                                            String idempotencyKey,
                                            @RequestBody(required = false) String body) {
-        if (idempotencyKey == null || idempotencyKey.isEmpty()) {
-            throw new ApiException(MISSING_IDEMPOTENCY_KEY,
-                    "send an Idempotency-Key header (a UUID works): it makes retrying this request safe");
-        }
-        if (idempotencyKey.length() > MAX_KEY_LENGTH) {
-            throw new ApiException(INVALID_REQUEST, "Idempotency-Key must be 1 to " + MAX_KEY_LENGTH + " characters");
-        }
+        IdempotencyKeys.require(idempotencyKey);
         TransferRequest request = TransferRequest.parse(body);
 
         PostingResult result = transfers.transfer(request.toCommand(tenantId, idempotencyKey));

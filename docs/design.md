@@ -167,6 +167,15 @@ token from the `LEDGER_ADMIN_TOKEN` environment variable.
 | `GET /admin/reconciliation-runs/{id}` | Result and exceptions | – | 200 | week 4 |
 | `GET /actuator/health`, `/actuator/prometheus` | Operations | – | 200 | P2, week 6 |
 
+**Holds.** `POST /v1/holds` takes `{account_id, amount_minor, currency, expires_in_seconds}`, all four required;
+`expires_in_seconds` is 60 to 604,800 (one minute to seven days), anything else is `400 INVALID_REQUEST`. It answers
+`201` with the hold: `{hold_id, status, account_id, amount_minor, currency, expires_at}`, `expires_at` in UTC by the
+database clock. `POST /v1/holds/{id}/void` takes no body (an empty JSON object is accepted, any field is a `400`) and
+answers `200` with the hold, now `VOIDED`. A void's request hash is over its path, so the same key sent to void a
+different hold is a reused key. Every hold request needs an `Idempotency-Key` and gets the same replay, reuse and
+in-flight answers as a transfer; a key is one request whatever the endpoint, so a transfer's key can't be reused for a
+hold.
+
 **Creating an account takes no `Idempotency-Key`** (changed in week 1; the plan had it optional). It moves no money,
 and a key that's optional is a key clients forget. A client that may retry a create sends an `external_ref`, unique per
 tenant: the retry gets `409 EXTERNAL_REF_TAKEN` naming the account that already exists, and creates nothing.
@@ -323,7 +332,18 @@ or steer the read to the index.
 Under SERIALIZABLE, a duplicate that overlaps the original makes `ON CONFLICT DO NOTHING` raise `40001`
 instead of returning 0 rows, so the retry's fresh snapshot is what turns it into a replay.
 
-**Holds.** Authorize locks the account, checks available funds, raises `held_minor` and inserts the hold. Capture
+**Holds.** Every hold request runs the way a transfer does: one READ COMMITTED transaction per attempt, the key
+claimed first and the answer stored with it, retried on the same transient errors. In the code, `KeySteps` holds those
+shared steps (bound the waits, claim, replay or refuse, store the answer); `AbstractPostingStrategy` uses them for
+transfers, and `KeyedRequests` wraps them, with the retry loop, for holds and reversals. Holds and reversals always
+lock their rows, whatever `ledger.strategy` says: the setting chooses how transfers handle concurrency, which is what
+the benchmark compares, and row locks keep the rarer requests simple. They still work next to any strategy. A capture
+or reversal bumps `version` like any posting, so OPTIMISTIC sees it. Authorizing a hold raises `held_minor` and leaves
+`version` alone (version is the entry sequence), so OPTIMISTIC's version check passes and its funds guard is what
+refuses an update that a new hold made unaffordable (found in week 2, tested in week 4). SERIALIZABLE gets `40001`
+from the changed row, and PESSIMISTIC waits for the lock.
+
+Authorize locks the account, checks available funds, raises `held_minor` and inserts the hold. Capture
 reads the hold without a lock to learn its account, locks both accounts in ascending order, then flips the hold with
 `UPDATE … WHERE status = 'ACTIVE' AND expires_at > clock_timestamp()`. One statement then releases the whole hold and
 debits the captured amount, so the CHECK never sees a half-way state; a partial capture returns the rest to available

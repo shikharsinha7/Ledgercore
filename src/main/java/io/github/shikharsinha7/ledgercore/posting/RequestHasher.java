@@ -5,6 +5,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.UUID;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -19,6 +20,10 @@ public final class RequestHasher {
 
     /** The endpoint of {@code POST /v1/transfers}, as stored in {@code idempotency_records.endpoint}. */
     public static final String TRANSFERS = "POST /v1/transfers";
+    /** Authorizing a hold. */
+    public static final String HOLDS = "POST /v1/holds";
+    /** Voiding a hold. Stored as the template; the hash is over the real path, hold id included. */
+    public static final String HOLD_VOID = "POST /v1/holds/{id}/void";
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -35,6 +40,24 @@ public final class RequestHasher {
         fields.put("currency", currency);
         fields.put("description", description);
         return hash(TRANSFERS, fields);
+    }
+
+    /** The hash of a {@code POST /v1/holds} request with these values. */
+    public static byte[] authorizeHold(long accountId, long amountMinor, String currency, long expiresInSeconds) {
+        Map<String, Object> fields = new TreeMap<>();
+        fields.put("account_id", accountId);
+        fields.put("amount_minor", amountMinor);
+        fields.put("currency", currency);
+        fields.put("expires_in_seconds", expiresInSeconds);
+        return hash(HOLDS, fields);
+    }
+
+    /**
+     * The hash of a {@code POST /v1/holds/{id}/void} request. It has no body, so the path (with the hold's id) is the
+     * whole request: the same key sent to void a different hold is a different request.
+     */
+    public static byte[] voidHold(UUID holdId) {
+        return hash("POST /v1/holds/" + holdId + "/void", Map.of());
     }
 
     /** @param endpoint method and path, for example {@code POST /v1/transfers} */

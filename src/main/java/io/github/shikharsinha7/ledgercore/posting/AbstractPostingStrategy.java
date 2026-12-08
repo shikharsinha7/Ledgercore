@@ -4,19 +4,14 @@ import io.github.shikharsinha7.ledgercore.config.Transactions;
 import io.github.shikharsinha7.ledgercore.domain.Problem;
 import io.github.shikharsinha7.ledgercore.domain.TransactionKind;
 import io.github.shikharsinha7.ledgercore.idempotency.IdempotencyRepository;
-import io.github.shikharsinha7.ledgercore.idempotency.IdempotencyRepository.StoredKey;
 import io.github.shikharsinha7.ledgercore.outbox.OutboxRepository;
 import io.github.shikharsinha7.ledgercore.posting.AccountRepository.BalanceChange;
-import io.github.shikharsinha7.ledgercore.posting.PostingResult.KeyReused;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Posted;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Rejected;
-import io.github.shikharsinha7.ledgercore.posting.PostingResult.Replayed;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
@@ -26,7 +21,8 @@ import tools.jackson.databind.json.JsonMapper;
  * (docs/design.md, section 7). Subclasses decide the three things that differ between strategies: the transaction
  * (its isolation level), how the accounts are read, and how a balance is changed.
  *
- * <p>One call is one database transaction:
+ * <p>One call is one database transaction. The first two steps and the last are {@link KeySteps}, shared with holds
+ * and reversals:
  * <ol>
  *   <li>bound every wait: {@code lock_timeout} 2 s, {@code statement_timeout} 5 s;</li>
  *   <li>claim the idempotency key. If it's taken: replay its stored answer, or refuse a different request with the
@@ -49,8 +45,7 @@ public abstract class AbstractPostingStrategy implements PostingStrategy {
 
     protected final Transactions transactions;
     protected final AccountRepository accounts;
-    private final JdbcClient jdbc;
-    private final IdempotencyRepository keys;
+    private final KeySteps keySteps;
     private final JournalRepository journal;
     private final OutboxRepository outbox;
     private final JsonMapper json;
@@ -59,8 +54,7 @@ public abstract class AbstractPostingStrategy implements PostingStrategy {
                                       AccountRepository accounts, JournalRepository journal, OutboxRepository outbox,
                                       JsonMapper json) {
         this.transactions = transactions;
-        this.jdbc = jdbc;
-        this.keys = keys;
+        this.keySteps = new KeySteps(jdbc, keys, json);
         this.accounts = accounts;
         this.journal = journal;
         this.outbox = outbox;
@@ -85,11 +79,12 @@ public abstract class AbstractPostingStrategy implements PostingStrategy {
     @Override
     public PostingResult postOnce(TransferCommand command) {
         return transaction().execute(transaction -> {
-            boundWaits();
+            keySteps.boundWaits();
 
-            if (!claimKey(command)) {
+            if (!keySteps.claim(command.tenantId(), command.idempotencyKey(), RequestHasher.TRANSFERS,
+                    command.requestHash())) {
                 transaction.setRollbackOnly();   // nothing was written; a replay changes nothing
-                return replayOrRefuse(command);
+                return keySteps.replayOrRefuse(command.tenantId(), command.idempotencyKey(), command.requestHash());
             }
 
             Optional<Problem> rejection = TransferRules.sameAccount(command);
@@ -104,49 +99,9 @@ public abstract class AbstractPostingStrategy implements PostingStrategy {
             }
 
             Posted posted = post(command, read);
-            keys.finish(command.tenantId(), command.idempotencyKey(), 201, posted.body(),
-                    posted.transactionId().toString());
+            keySteps.succeed(command.tenantId(), command.idempotencyKey(), 201, posted.body(), posted.transactionId());
             return posted;
         });
-    }
-
-    /**
-     * SET LOCAL lasts until this transaction ends. {@code lock_timeout} bounds each wait for a lock, so a request
-     * stuck behind a slow transaction fails with SQLSTATE 55P03 instead of hanging. {@code statement_timeout} is a
-     * second guard against any statement running long (SQLSTATE 57014).
-     */
-    private void boundWaits() {
-        jdbc.sql("SET LOCAL lock_timeout = '2s'").update();
-        jdbc.sql("SET LOCAL statement_timeout = '5s'").update();
-    }
-
-    /**
-     * The first statement. A lock timeout here means a duplicate of this request still holds the key, which is a
-     * different situation from a lock timeout on an account later on, though PostgreSQL reports both as 55P03. So it's
-     * turned into its own exception right here, where it's certain which statement was waiting.
-     */
-    private boolean claimKey(TransferCommand command) {
-        try {
-            return keys.claim(command.tenantId(), command.idempotencyKey(), RequestHasher.TRANSFERS,
-                    command.requestHash());
-        } catch (DataAccessException failure) {
-            if (SqlState.is(failure, SqlState.LOCK_NOT_AVAILABLE)) {
-                throw new KeyInFlightException(failure);
-            }
-            throw failure;
-        }
-    }
-
-    /** The key was taken (and, if its transaction was still running, the claim waited for it to commit). */
-    private PostingResult replayOrRefuse(TransferCommand command) {
-        StoredKey stored = keys.read(command.tenantId(), command.idempotencyKey());
-        if (!Arrays.equals(stored.requestHash(), command.requestHash())) {
-            return new KeyReused();
-        }
-        if (stored.responseStatus() == null) {
-            throw new IllegalStateException("an idempotency key was committed without an answer");
-        }
-        return new Replayed(stored.responseStatus(), stored.responseBody());
     }
 
     /** The business rules, checked on the accounts as read. */
@@ -156,9 +111,7 @@ public abstract class AbstractPostingStrategy implements PostingStrategy {
 
     /** Stores the problem as the key's answer. The transaction then commits: the key and its answer are kept. */
     private Rejected reject(TransferCommand command, Problem problem) {
-        String body = json.writeValueAsString(problem);
-        keys.finish(command.tenantId(), command.idempotencyKey(), problem.status(), body, null);
-        return new Rejected(problem.code(), body);
+        return keySteps.refuse(command.tenantId(), command.idempotencyKey(), problem);
     }
 
     /** The rules passed. {@code accountsRead} is in id order. */

@@ -23,6 +23,8 @@ public enum ErrorCode {
 
     /** The account doesn't exist, or belongs to another tenant: the two look the same on purpose. */
     ACCOUNT_NOT_FOUND(404),
+    /** The hold doesn't exist, or belongs to another tenant. */
+    HOLD_NOT_FOUND(404),
     /** The source account's available money (balance minus held) is less than the amount. */
     INSUFFICIENT_FUNDS(422),
     /** An account's currency differs from the transfer's. LedgerCore never converts currencies. */
@@ -31,6 +33,8 @@ public enum ErrorCode {
     ACCOUNT_NOT_ACTIVE(422),
     /** The source and destination are the same account. */
     SAME_ACCOUNT(422),
+    /** The hold was already captured, voided or expired: a hold ends exactly once. */
+    HOLD_NOT_ACTIVE(409),
 
     // ----- answers about the key or the moment, never stored -----
 

@@ -11,6 +11,7 @@ import io.github.shikharsinha7.ledgercore.posting.PostingResult.KeyReused;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Posted;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Rejected;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Replayed;
+import io.github.shikharsinha7.ledgercore.posting.PostingResult.Succeeded;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.TryAgain;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
@@ -18,10 +19,11 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Turns a {@link PostingResult} into the HTTP response. The {@code switch} covers every result type; because
- * {@code PostingResult} is sealed, a new type that isn't handled here fails to compile.
+ * Turns a {@link PostingResult} into the HTTP response, for every money-moving endpoint: transfers, holds and
+ * reversals. The {@code switch} covers every result type; because {@code PostingResult} is sealed, a new type that
+ * isn't handled here fails to compile.
  *
- * <p>Outcomes stored with the key (posted, rejected, replayed) are answered with the stored body, as is. The others
+ * <p>Outcomes stored with the key (posted, succeeded, rejected, replayed) are answered with the stored body, as is. The others
  * get a problem+json body made here. Every response carries the {@code Idempotency-Key} back.
  */
 @Component
@@ -39,6 +41,7 @@ public class TransferResponses {
     public ResponseEntity<String> toResponse(PostingResult result, String idempotencyKey) {
         return switch (result) {
             case Posted posted -> stored(201, posted.body(), idempotencyKey, false);
+            case Succeeded succeeded -> stored(succeeded.status(), succeeded.body(), idempotencyKey, false);
             case Rejected rejected -> stored(rejected.code().httpStatus(), rejected.body(), idempotencyKey, false);
             case Replayed replayed -> stored(replayed.status(), replayed.body(), idempotencyKey, true);
             case KeyReused ignored -> problem(ErrorCode.IDEMPOTENCY_KEY_REUSED,

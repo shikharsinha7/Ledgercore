@@ -1,13 +1,13 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W3.4 (DECISIONS, README skeleton); week 3 done   Last updated: 2026-12-07
+Project: LedgerCore   Step: W4.1 (holds: authorize and void)   Last updated: 2026-12-07
 
 ## Checkpoint gates
 
 - [x] Design doc: schema, invariants, failure list (`docs/design.md`)
 - [x] Schema and constraint tests green on CI
-- [ ] Core path implemented (code written with Claude; reviewed and committed by me)
-- [ ] Invariant suite green on CI
+- [x] Core path implemented (code written with Claude; reviewed and committed by me)
+- [x] Invariant suite green on CI (runs #14 to #17, W3.1 to W3.4)
 - [x] Mutation checks: 5 of 5 mutants killed by the suite, each for the predicted reason (`MutantSuiteTest`; build sandbox, CI to confirm)
 - [ ] Crash test (`kill -9`) green
 - [ ] Benchmark table filled with my own laptop runs (date, config)
@@ -37,7 +37,11 @@ Project: LedgerCore   Step: W3.4 (DECISIONS, README skeleton); week 3 done   Las
 | W3.2 | `test(invariants): scarce-funds profile and outcome assertions` | done |
 | W3.3 | `test(mutants): no-lock, unordered-lock, no-idempotency and no-outbox mutants must fail the suite` | done |
 | W3.4 | `docs: first DECISIONS entries and README skeleton`, then tag `v0.1-core` | done (the tag is mine to push) |
-| W4 | holds, expiry sweeper, reversals, reconciliation | next |
+| W4.1 | `feat(holds): authorize and void with conditional status transitions` | done |
+| W4.2 | `feat(holds): capture (full or partial) with account-first lock order` | next |
+| W4.3 | `feat(holds): expiry sweeper and capture-void-expire race test` | |
+| W4.4 | `feat(reversal): compensating transactions, one per original` | |
+| W4.5 | `feat(reconcile): snapshot-isolated reconciliation job with exception records` | |
 | W5 | outbox, Kafka, webhooks, API-key auth, crash test | |
 | W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | |
 
@@ -87,16 +91,24 @@ Project: LedgerCore   Step: W3.4 (DECISIONS, README skeleton); week 3 done   Las
 | 2026-12-07 | Build sandbox | W3.3: `./mvnw verify` | 272 tests green |
 | 2026-12-07 | Build sandbox | W3.3: `MutantSuiteTest` (the five mutants through the suite, 10,000 requests per run) | 5 of 5 fail the suite, each for the predicted reason. Sandbox, one run each: NAIVE 1,804 problems, balances against the journal and `balance_after` chains among them; NoLock 488 of 10,000 requests ended in `CHECK_VIOLATION` under scarce funds and nothing else was wrong, and with plenty of money 0 problems; UnorderedLock 211 deadlocks under hot traffic and nothing else; NoIdempotency 4,794 problems, none about the money; NoOutbox 8,095 missing events, one per posting |
 | 2026-12-07 | Build sandbox | W3.4: `./mvnw verify`; every relative link in the README, DECISIONS.md and docs, and every `Test.method` they name, checked against the repo | 272 tests green; no broken link or missing test |
+| 2026-12-07 | GitHub Actions | CI runs #12 to #17 (W2.3 to W3.4), read from the Actions page | green |
+| 2026-12-07 | GitHub | W3.1 to W3.4 pushed; `main` compared with the W3.4 snapshot | identical |
+| 2026-12-07 | Build sandbox | W3.4 again in a new sandbox, before week 4: `./mvnw verify` | 272 tests green |
+| 2026-12-07 | Build sandbox | W4.1: `./mvnw verify` in a clean folder with an empty Maven cache | 313 tests green |
+| 2026-12-07 | Build sandbox | W4.1: 16 code mutants (OPTIMISTIC's funds guard; authorize: no funds check, balance instead of available, `held_minor` not raised, `version` bumped, inactive account allowed, no event; void: flip without `status = 'ACTIVE'`, hold read without the tenant, no release; void with a body, expiry range, void hash without the hold id; key steps: claim timeout not converted, refusal not stored, success not stored) | 16 of 16 caught. OPTIMISTIC's funds guard, which survived every run in weeks 2 and 3, now fails `OptimisticStrategyTest.aHoldAuthorizedBetweenTheReadAndTheWriteIsCaughtByTheFundsGuard`, and only that test, with the predicted `accounts_no_overdraft` CHECK violation |
 
 ## This step
 
-Done:      `DECISIONS.md` with its first 11 entries (data access, where the key lives, the entry sequence, lock order,
-           replay status, stored refusals, retries, money type, test database, and the two week-2 findings), and the
-           README laid out by the plan's outline: why it exists, how a transfer works, guarantees, how to run it and
-           its tests, failure modes, a benchmark table of placeholders, decisions, API, layout, limitations. Week 3,
-           and with it the core tier, is complete.
-Next:      Tag `v0.1-core`. Then week 4: holds (authorize, capture, void, expiry), reversals, and reconciliation.
+Done:      Holds can be authorized (`POST /v1/holds`) and voided (`POST /v1/holds/{id}/void`). Authorize locks the
+           account, checks what's available (balance minus other holds), raises `held_minor` and inserts the hold;
+           void locks the account first, then flips the hold only if it's still ACTIVE, and releases it only if the
+           flip returned it. Both run through the same key steps as a transfer (`KeySteps`, now shared: claim first,
+           replay or refuse, store the answer), in the same retry loop (`RetryLoop`, taken out of `TransferService`).
+           The handoff's open item is closed: a hold authorized between OPTIMISTIC's read and its write leaves
+           `version` alone, and the funds guard is what refuses the update.
+Next:      W4.2: capture, full or partial, with accounts locked before the hold row.
 Blocked:   Nothing.
-Not run yet: CI for this commit, and the nightly workflow.
+Not run yet: CI for this commit, and the nightly workflow. Tag `v0.1-core` on the W3.4 commit (CI #17 is green): mine
+           to push.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
            crash variant, webhooks on TaskRelay). The k6 scripts stay, because the benchmark table needs them.

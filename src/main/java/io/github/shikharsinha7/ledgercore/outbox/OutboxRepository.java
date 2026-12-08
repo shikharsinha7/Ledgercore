@@ -13,6 +13,10 @@ public class OutboxRepository {
 
     /** The event every posted transaction gets, exactly once (partial unique index outbox_one_posted_event_per_tx). */
     public static final String TRANSACTION_POSTED = "transaction.posted";
+    /** A hold reserved money. Its payload is the hold, as the API answered it. */
+    public static final String HOLD_AUTHORIZED = "hold.authorized";
+    /** A hold was released without being charged. */
+    public static final String HOLD_VOIDED = "hold.voided";
 
     private final JdbcClient jdbc;
 
