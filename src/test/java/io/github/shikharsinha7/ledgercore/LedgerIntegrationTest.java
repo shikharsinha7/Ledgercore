@@ -21,7 +21,10 @@ import org.springframework.context.annotation.Import;
         // test acts on it. ExpirySweeperTest calls the sweeper directly; ExpirySweepScheduleTest checks the schedule.
         // The outbox publisher's schedule is off too: the publisher tests run their own publishers on a database of
         // their own, and a publisher here would be the one holding the lock.
-        properties = {"ledger.holds.sweep=false", "ledger.events.publish=false",
+        // The webhook consumer and dispatcher are off for the same reason: their tests drive their own. Loopback
+        // webhook URLs are allowed only because test receivers listen on 127.0.0.1.
+        properties = {"ledger.holds.sweep=false", "ledger.events.publish=false", "ledger.webhooks.consume=false",
+                "ledger.webhooks.dispatch=false", "ledger.webhooks.allow-loopback=true",
                 "ledger.admin-token=" + LedgerIntegrationTest.ADMIN_TOKEN})
 @Import(TestcontainersConfiguration.class)
 public @interface LedgerIntegrationTest {

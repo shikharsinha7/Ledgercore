@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W5.2 (Kafka)   Last updated: 2026-12-08
+Project: LedgerCore   Step: W5.3 (webhooks)   Last updated: 2026-12-08
 
 ## Checkpoint gates
 
@@ -44,8 +44,8 @@ Project: LedgerCore   Step: W5.2 (Kafka)   Last updated: 2026-12-08
 | W4.5 | `feat(reconcile): snapshot-isolated reconciliation job with exception records` | done |
 | W5.1 | `feat(outbox): transactional outbox with single-publisher poller` | done |
 | W5.2 | `feat(events): publish to Kafka with acks=all and idempotent producer` | done |
-| W5.3 | `feat(webhooks): consumer dedupe, signed deliveries, backoff and DEAD state` | next |
-| W5.4 | `feat(auth): API-key authentication with tenant scoping` | |
+| W5.3 | `feat(webhooks): consumer dedupe, signed deliveries, backoff and DEAD state` | done |
+| W5.4 | `feat(auth): API-key authentication with tenant scoping` | next |
 | W5.5 | `test(chaos): kill -9 mid-run, retry unknown requests, assert invariants` | |
 | W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | |
 
@@ -124,18 +124,25 @@ Project: LedgerCore   Step: W5.2 (Kafka)   Last updated: 2026-12-08
 | 2026-12-08 | Build sandbox | W5.2: `KafkaOutageTest` (broker paused, 1,000 transfers, broker back) | every transfer posted; the failed round marked nothing; the outbox drained; all 1,001 events on the topic. Sandbox, not a benchmark: 1,101 records, so 100 copies, exactly the one batch the broker took in while paused (its socket still accepted the bytes) and that the next round sent again |
 | 2026-12-08 | Build sandbox | W5.2: 9 code mutants (`acks=1`; not idempotent; acknowledgements not awaited; key = event id; producer kept after a failure; topic not created by the sink; a failed acknowledgement ignored; delivery timeout left at Kafka's 2 minutes; sending on after a send that failed at once) | 8 of 9 caught. The survivor was predicted: a producer kept after a failure recovers by itself once the broker answers; throwing it away is about a clean start and fewer warnings, not about correctness. One mutant run hung (acknowledgements not awaited): its thread dump showed every `send` waiting 5 s for partition information, which a new producer during an outage would do in the real code too, 100 times per batch. Fixed before this snapshot (a send that fails at once ends the batch), and `KafkaEventSinkTest` now sends a second batch through a new producer while the broker is paused; the last mutant above is that fix removed |
 | 2026-12-08 | Build sandbox | W5.2: image build, `docker compose up` without Kafka, three transfers, then `docker compose --profile events up -d kafka` | without Kafka: 201 three times, 3 of 3 events unpublished, one warning per round (the name `kafka` doesn't resolve), the wait growing to 16 s. With Kafka: the outbox empty within 8 s, "sending again, after 6 failed round(s)"; the topic created with 3 partitions; the console consumer showed the three events keyed by transaction id. Memory: Kafka about 350 MB, the app about 190 MB |
+| 2026-12-08 | Build sandbox | W5.3: `./mvnw verify` in a clean folder with an empty Maven cache | 460 tests green |
+| 2026-12-08 | Build sandbox | W5.3: `KafkaOutageTest`, now through the webhook consumer | 1,001 events, 1,101 records on the topic (100 copies, as in W5.2); `processed_events` holds exactly the 1,001 event ids and the tenant's endpoint has exactly one delivery per event: every event handled exactly once at the consumer, the plan's week-5 acceptance |
+| 2026-12-08 | Build sandbox | W5.3: `DeliveryDispatcherTest`'s lease test failing every time | not the dispatcher: the test started the slow dispatcher with `CompletableFuture.supplyAsync`, whose common pool has one worker on 2 CPUs; with that worker blocked, the HTTP client's answer never completed. Reproduced outside JUnit, and gone with the pool at 4 workers or with the dispatcher on a thread of its own, which is what the test now does. The app runs the dispatcher on a scheduler thread and never blocks the common pool |
+| 2026-12-08 | Build sandbox | W5.3: 26 code mutants (intake: no `processed_events` check, deliveries without `ON CONFLICT`, every tenant's endpoints, inactive endpoints too, no batch transaction; consumer: offsets before the database, auto-commit on, offsets never committed, the consumer kept after a failure; dispatcher: no lease, the result not fenced by `attempts`, redirects followed, the URL not checked before an attempt, never `DEAD`, no signature; signer: timestamp not signed, no age check, an ordinary string comparison; URLs: private ranges, link-local, IPv4 inside IPv6, NAT64; the API not checking the URL; no V4 constraint; schedules: a failed dispatch not caught, the consumer off unless asked) | 23 of 26 caught. The 3 survivors were predicted: deliveries without `ON CONFLICT` (the `processed_events` check comes first, so it's a second guard); an ordinary string comparison in `Signer.verify` (same answers, only the timing differs); the schedule's catch (Spring keeps a repeating schedule going after an exception anyway; the catch makes the log one line). A fourth survived in the first run: Java already turns `::ffff:a.b.c.d` into IPv4, so the unwrapping never ran. The check now also covers what Java doesn't turn (`::a.b.c.d`, NAT64 `64:ff9b::/96`), and its mutants fail. One mutant didn't compile at first and was rewritten |
+| 2026-12-08 | Build sandbox | W5.3: image build, `docker compose --profile events up`, a tenant, webhook endpoints, two transfers | `http://127.0.0.1:8080/admin/reconcile` refused with `400` ("resolves to 127.0.0.1, which is not a public address"); a public address registered (`201` with a `whsec_` secret), the same URL again `409 WEBHOOK_URL_TAKEN` naming it. Two transfers: both events consumed (`processed_events` 2), two deliveries, each attempted twice within 25 s (the sandbox can't reach the internet, so both timed out at 10 s) and waiting for the third try 5 s after the second, as scheduled |
 
 ## This step
 
-Done:      Events go to Kafka. `KafkaEventSink` (the default sink) sends one record per event to `ledger.events`
-           (3 partitions, created by the sink), key = the transaction or hold id, and returns only once every record
-           is acknowledged: `acks=all`, idempotent producer, `linger.ms=5`, every wait bounded so a failed batch fails
-           within 10 s. A failure throws the producer away; the next round makes a new one. Kafka runs in Compose with
-           `--profile events`; without it the app works and events wait in the outbox. DECISIONS L-D-5 and L-D-10.
-           `LEDGER_EVENTS_SINK=log` still writes events to the log instead.
-Next:      W5.3: the webhook consumer (dedupe by `event_id`, offsets committed after the database), signed deliveries
-           with backoff and `DEAD`, `POST /v1/webhook-endpoints` and `GET /v1/webhook-deliveries`.
+Done:      Webhooks. `WebhookConsumer` reads the events topic; `EventIntake` records each batch in one transaction:
+           each `event_id` once in `processed_events`, and one delivery per active endpoint of the tenant; only then
+           are the Kafka offsets committed (auto-commit off). `DeliveryDispatcher` claims due deliveries with a 30 s
+           lease, POSTs them outside any transaction (signed `X-Ledger-Signature`, `X-Ledger-Event-Id`, no redirects,
+           10 s), and records each result if its attempt count is unchanged: `DELIVERED`, or retried after 1 s, 5 s,
+           30 s, 2 min, 10 min, 1 h, then every 6 h, `DEAD` after the 10th failure. URLs must resolve to public
+           addresses, checked at registration and before every attempt. `POST /v1/webhook-endpoints` (no key; one
+           endpoint per URL, V4) and `GET /v1/webhook-deliveries`. DECISIONS L-D-22 and L-D-23.
+Next:      W5.4: API keys instead of the `X-Tenant-Id` header, and the admin scripts that create a tenant and its key.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
            crash variant, webhooks on TaskRelay). The k6 scripts stay, because the benchmark table needs them.
+           Webhook endpoints can't be listed, changed or rotated through the API (design.md section 6).

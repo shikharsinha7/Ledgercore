@@ -48,12 +48,13 @@ class OutboxPublishScheduleTest {
     @Test
     void theSinkIsChosenBySettingAndAnUnknownOneStopsTheApp() {
         OutboxConfig config = new OutboxConfig();
-        assertThat(config.eventSink("kafka", "localhost:29092", "ledger.events", 3, (short) 1))
+        KafkaTopic topic = new KafkaTopic("localhost:29092", "ledger.events", 3, (short) 1);
+        assertThat(config.eventSink("kafka", topic))
                 .isInstanceOf(KafkaEventSink.class);
-        assertThat(config.eventSink("log", "localhost:29092", "ledger.events", 3, (short) 1))
+        assertThat(config.eventSink("log", topic))
                 .isInstanceOf(LogEventSink.class);
         org.assertj.core.api.Assertions.assertThatThrownBy(
-                        () -> config.eventSink("kafak", "localhost:29092", "ledger.events", 3, (short) 1))
+                        () -> config.eventSink("kafak", topic))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("kafak");
     }
 }

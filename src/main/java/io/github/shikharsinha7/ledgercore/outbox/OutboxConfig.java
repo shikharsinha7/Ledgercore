@@ -22,16 +22,21 @@ public class OutboxConfig {
      * {@code log} writes it to the app's log instead, for running without a broker.
      */
     @Bean(destroyMethod = "close")
-    EventSink eventSink(@Value("${ledger.events.sink:kafka}") String sink,
-                        @Value("${ledger.events.kafka.bootstrap-servers:localhost:29092}") String bootstrapServers,
-                        @Value("${ledger.events.kafka.topic:ledger.events}") String topic,
-                        @Value("${ledger.events.kafka.partitions:3}") int partitions,
-                        @Value("${ledger.events.kafka.replication-factor:1}") short replicationFactor) {
+    EventSink eventSink(@Value("${ledger.events.sink:kafka}") String sink, KafkaTopic eventsTopic) {
         return switch (sink) {
-            case "kafka" -> new KafkaEventSink(bootstrapServers, topic, partitions, replicationFactor);
+            case "kafka" -> new KafkaEventSink(eventsTopic);
             case "log" -> new LogEventSink();
             default -> throw new IllegalStateException("ledger.events.sink must be kafka or log, not \"" + sink + "\"");
         };
+    }
+
+    /** The events topic: the sink sends to it, the webhook consumer reads it. Nothing connects until first use. */
+    @Bean
+    KafkaTopic eventsTopic(@Value("${ledger.events.kafka.bootstrap-servers:localhost:29092}") String bootstrapServers,
+                           @Value("${ledger.events.kafka.topic:ledger.events}") String topic,
+                           @Value("${ledger.events.kafka.partitions:3}") int partitions,
+                           @Value("${ledger.events.kafka.replication-factor:1}") short replicationFactor) {
+        return new KafkaTopic(bootstrapServers, topic, partitions, replicationFactor);
     }
 
     @Bean(destroyMethod = "close")

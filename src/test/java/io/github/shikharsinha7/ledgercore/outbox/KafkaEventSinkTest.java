@@ -20,7 +20,7 @@ import org.junit.jupiter.api.Test;
 class KafkaEventSinkTest {
 
     private final String topic = "sink-test-" + UUID.randomUUID();
-    private final KafkaEventSink sink = new KafkaEventSink(Kafka.bootstrapServers(), topic, 3, (short) 1);
+    private final KafkaEventSink sink = new KafkaEventSink(new KafkaTopic(Kafka.bootstrapServers(), topic, 3, (short) 1));
 
     @AfterEach
     void close() {
@@ -69,7 +69,7 @@ class KafkaEventSinkTest {
     /** No broker at that name: the batch fails at once, and the app (which made the sink) wasn't stopped by it. */
     @Test
     void aBrokerNameThatDoesntResolveFailsTheBatchNotTheApp() {
-        KafkaEventSink nowhere = new KafkaEventSink("kafka.invalid:9092", topic, 3, (short) 1);
+        KafkaEventSink nowhere = new KafkaEventSink(new KafkaTopic("kafka.invalid:9092", topic, 3, (short) 1));
 
         assertThatThrownBy(() -> nowhere.send(List.of(event(1, "x")))).isInstanceOf(EventSink.SendFailed.class);
         nowhere.close();

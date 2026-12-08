@@ -74,9 +74,9 @@ once it's acknowledged. Records with one key stay in order in one partition, whi
 contract makes (L-D-10). Without a broker, every consumer would poll the ledger's own database. The plain client keeps
 the two things that matter in sight in `KafkaEventSink`: the producer settings, and the wait for every acknowledgement
 before the publisher marks anything. Spring's `KafkaTemplate` would do the same with more configuration in between.
-`KafkaOutageTest.eventsPostedWhileKafkaIsDownAllReachTheTopicOnceItIsBack` shows what the outbox buys: 1,000 transfers
-posted while the broker didn't answer all succeeded, waited in the outbox, and every event reached the topic once the
-broker was back.
+`KafkaOutageTest.eventsPostedWhileKafkaIsDownReachTheTopicAndTheConsumerExactlyOnceOnceItIsBack` shows what the
+outbox buys: 1,000 transfers posted while the broker didn't answer all succeeded, waited in the outbox, and every event
+reached the topic once the broker was back.
 Costs: memory. The broker is the heaviest thing in Compose (a 512 MB heap), so it runs only with `--profile events`,
 and the app runs fine without it. With one broker, replication factor 1: losing the broker's disk would lose
 published events (SCALING.md says what a real cluster uses).
@@ -276,3 +276,40 @@ Chosen: C.
 Why: a migration is the normal way to change a schema that's already deployed, and this one only widens a CHECK, so
 every row V1 allowed is still allowed. `ReconciliationJobTest.aJournalThatDoesNotSumToZeroIsReported` records one.
 Revisit if: never, unless the kinds change again.
+
+## L-D-22  Webhook registration takes no idempotency key; one endpoint per URL instead  (recorded 2026-12-08)
+
+Question: a client retries `POST /v1/webhook-endpoints` after a timeout. How does it avoid a second endpoint, which
+would get every event twice?
+Options: A. An optional `Idempotency-Key`, through the same key steps as money requests. B. No key; one endpoint per
+URL per tenant (a unique constraint, V4), so the retry gets `409 WEBHOOK_URL_TAKEN` naming the endpoint that exists.
+Chosen: B.
+Why: the answer to a registration holds the signing secret. A replay must return the stored answer, so A would keep
+the secret in `idempotency_records` as well, and hand it out again to anyone who repeats the key; the secret should
+appear once. B needs no stored answer, it's the same pattern as accounts' `external_ref` (409 naming what exists), and
+the database decides even when two retries race: `INSERT ... ON CONFLICT (tenant_id, url) DO NOTHING RETURNING`, and
+no row back means it exists, with no error to abort anything.
+`WebhookApiTest.theSameUrlTwiceIsRefusedNamingTheEndpointThatExistsAndShowsNoSecret`.
+Costs: a client that lost the secret can't get it back, and v1 has no way to rotate it or delete the endpoint; it
+would register a different URL. Two endpoints for the same URL can't exist even if wanted (no use for that was found).
+Revisit if: endpoints got an update or rotate call; then the secret would be shown at rotation, and the same rule holds.
+
+## L-D-23  No database transaction during a webhook's HTTP call: a lease instead  (recorded 2026-12-08)
+
+Question: the dispatcher must make sure two dispatchers don't send one delivery at the same time. Hold a row lock
+while calling the endpoint?
+Options: A. One transaction: `SELECT ... FOR UPDATE SKIP LOCKED`, the HTTP call, record the result, commit. B. A lease:
+one short statement claims due rows and moves `next_attempt_at` 30 s ahead; the call runs outside any transaction;
+another short statement records the result, only if `attempts` is still what the claim saw.
+Chosen: B.
+Why: with A, a slow endpoint holds a row lock, an open transaction and a pooled connection for the whole HTTP timeout,
+and ten slow endpoints hold ten of the pool's 16 connections that transfers need. With B the database work is two
+millisecond statements per delivery. `DeliveryDispatcherTest.aDeliveryBeingSentIsNotPickedUpByAnotherDispatcher`
+holds the receiver for 1.5 s and a second dispatcher claims nothing meanwhile.
+`DeliveryDispatcherTest.aLateResultForAnAttemptAlreadyCountedChangesNothing` shows the `attempts` check dropping a
+result that arrives after someone else recorded an attempt.
+Costs: if a dispatcher dies mid-call, the delivery waits out the lease (30 s) before it's tried again, and the endpoint
+may get it twice; receivers dedupe by `X-Ledger-Event-Id`, as they must anyway. The lease has to outlast a batch: the
+calls run in parallel, each bounded by 10 s, so a batch takes about 10 s at worst.
+Revisit if: deliveries needed per-endpoint limits (one slow tenant's endpoint shouldn't take every slot); then claim
+per endpoint, which is what a job queue like TaskRelay would do.

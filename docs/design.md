@@ -45,7 +45,7 @@ JavaScript clients start to lose precision.
 | Entry | `entries` | One signed line per account: amount, `account_seq`, `balance_after_minor` | Append-only; the lines of a transaction sum to zero per currency |
 | Idempotency record | `idempotency_records` | `(tenant_id, idem_key)` → request hash and stored response | Its primary key is the only source of truth for "have we seen this key" |
 | Outbox event | `outbox_events` | An event row written in the same transaction as the posting | At most one `transaction.posted` event per transaction |
-| Webhook endpoint | `webhook_endpoints` | URL and signing secret per tenant | Created through the API, never changed by it |
+| Webhook endpoint | `webhook_endpoints` | URL and signing secret per tenant | Created through the API, never changed by it; one per URL per tenant (V4) |
 | Processed event | `processed_events` | `(consumer, event_id)` | Consumer-side dedupe for at-least-once delivery |
 | Webhook delivery | `webhook_deliveries` | One row per (endpoint, event), with attempts and the next attempt time | `PENDING` → `DELIVERED`, or `DEAD` after 10 failures |
 | Reconciliation | `reconciliation_runs`, `reconciliation_exceptions` | One consistency check, and every mismatch it found | A run ends `CLEAN`, `DRIFT_FOUND` or `FAILED` |
@@ -74,6 +74,8 @@ read cheap. Both are written in one transaction under the row lock, and reconcil
 - `V2__roles.sql` (P4): the `ledger_app` role the service connects as. It can read and insert the journal but has no
   `UPDATE`, `DELETE` or `TRUNCATE` on it, so the journal stays append-only even if someone drops the triggers. Its
   password comes from a Flyway placeholder rather than being written into the file.
+- `V3__journal_unbalanced_exception.sql` (week 4) and `V4__webhook_endpoint_url_unique.sql` (week 5): one more
+  reconciliation finding kind (DECISIONS L-D-21), and one webhook endpoint per URL per tenant (L-D-22).
 
 ## 4. Invariants
 
@@ -162,8 +164,8 @@ token configured, every admin request is refused. Anything else is `401 UNAUTHEN
 | `POST /v1/holds` | Authorize `{account_id, amount_minor, currency, expires_in_seconds}` (60 to 604,800) | **required** | 201 | week 4 |
 | `POST /v1/holds/{id}/capture` | `{to_account_id, amount_minor?}`; the amount defaults to the whole hold | **required** | 201 | week 4 |
 | `POST /v1/holds/{id}/void` | Release the hold | **required** | 200 | week 4 |
-| `POST /v1/webhook-endpoints` | Register `{url}`; the response shows the secret once | optional | 201 | week 5 |
-| `GET /v1/webhook-deliveries?status=` | Delivery log | – | 200 | week 5 |
+| `POST /v1/webhook-endpoints` | Register `{url}`; the response shows the secret once | – (see below) | 201 | week 5 |
+| `GET /v1/webhook-deliveries?status=` | Delivery log, newest 100 first | – | 200 | week 5 |
 | `POST /admin/reconcile` | Start a reconciliation run | – | 202 | week 4 |
 | `GET /admin/reconciliation-runs/{id}` | Result and exceptions | – | 200 | week 4 |
 | `GET /actuator/health`, `/actuator/prometheus` | Operations | – | 200 | P2, week 6 |
@@ -185,6 +187,17 @@ hold.
 optional body, `{description?}`, and answers `201` with the reversal, shaped like a transfer's answer plus
 `reverses_transaction_id`. A second reversal is `409 ALREADY_REVERSED`; reversing a reversal is
 `422 NOT_REVERSIBLE`; another tenant's transaction is `404 TRANSACTION_NOT_FOUND`, like a missing one.
+
+**Webhooks.** `POST /v1/webhook-endpoints` takes `{url}`: `http` or `https`, at most 2,048 characters, and every
+address its host resolves to must be public (section 7). It answers `201` with `{endpoint_id, url, secret, active,
+created_at}`; the `secret` (`whsec_` and 32 random bytes) is the HMAC key for checking signatures, and this answer is
+the only place it ever appears. It takes no `Idempotency-Key`: a replay would have to keep the secret in
+`idempotency_records` and show it again. Instead a tenant has one endpoint per URL, so a retry gets
+`409 WEBHOOK_URL_TAKEN` naming the endpoint that exists (DECISIONS L-D-22). A refused URL is `400 INVALID_REQUEST`
+saying why. `GET /v1/webhook-deliveries` lists the tenant's newest 100 deliveries, `?status=PENDING|DELIVERED|DEAD`
+narrowing them: `{deliveries: [{delivery_id, endpoint_id, event_id, event_type, status, attempts, next_attempt_at
+(while PENDING), last_status_code, last_error, created_at, delivered_at}]}`. Endpoints can't be changed, deactivated
+or listed through the API in v1.
 
 **Creating an account takes no `Idempotency-Key`** (changed in week 1; the plan had it optional). It moves no money,
 and a key that's optional is a key clients forget. A client that may retry a create sends an `external_ref`, unique per
@@ -228,6 +241,7 @@ meaning changes the hash. Headers other than the key do not count.
 | 409 | `REQUEST_IN_PROGRESS` | Duplicate still in flight after the wait | no |
 | 409 | `HOLD_NOT_ACTIVE`, `HOLD_EXPIRED`, `ALREADY_REVERSED` | State conflict | yes |
 | 409 | `EXTERNAL_REF_TAKEN` | Account creation: the tenant already has an account with this `external_ref` | no |
+| 409 | `WEBHOOK_URL_TAKEN` | Webhook registration: the tenant already has an endpoint with this URL | no |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | Same key, different payload | no |
 | 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `ACCOUNT_NOT_ACTIVE`, `SAME_ACCOUNT`, `AMOUNT_EXCEEDS_HOLD`, `NOT_REVERSIBLE` | Business rejection | yes |
 | 500 | `INTERNAL` | Includes a CHECK violation, which means the code missed a rule the database caught | no |
@@ -411,12 +425,35 @@ one account's events are claimed, and sent, in its `account_seq` order. Kafka ke
 the key is the aggregate's id, so consumers are promised order per transaction (or per hold); one that needs an
 account's order uses `account_seq`.
 
-**Webhooks.** The consumer inserts into `processed_events` and creates one delivery row per active endpoint in one
-database transaction, then commits the Kafka offset. The dispatcher claims due deliveries with `SKIP LOCKED`, POSTs
-them with `X-Ledger-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`, and backs off 1 s, 5 s, 30 s,
-2 min, 10 min, 1 h, 6 h, then every 6 h until it marks the delivery `DEAD` after the 10th failure. URLs that resolve
-to private or loopback addresses are refused, redirects are not followed, and timeouts and the response size are
-capped.
+**Webhooks.** `WebhookConsumer` reads the events topic as the consumer group `ledgercore-webhooks`, with automatic
+offset commits off. For each batch, `EventIntake` runs one database transaction: per event,
+`INSERT INTO processed_events ... ON CONFLICT DO NOTHING`, and only if that inserted a row, one `webhook_deliveries`
+row per active endpoint of the event's tenant (with `ON CONFLICT (endpoint_id, event_id) DO NOTHING` as a second
+guard). Then, and only then, the consumer commits the batch's Kafka offsets. A crash between the two commits makes
+Kafka send the batch again, and `processed_events` turns every copy into nothing; the other order could lose events.
+A failed poll closes the consumer, and the next one starts from the last committed offsets. An endpoint registered
+after an event was consumed doesn't get that event.
+
+`DeliveryDispatcher` runs every second. It never holds a database transaction during an HTTP call: one statement claims
+up to 10 due deliveries (`FOR UPDATE SKIP LOCKED`) and moves their `next_attempt_at` 30 s ahead as a lease; the calls
+run in parallel on virtual threads, outside any transaction, each bounded by 10 s; one statement per delivery records
+the result, and only if `attempts` is still what the claim saw, so a result that comes back after its lease ran out
+and another dispatcher already counted an attempt changes nothing (DECISIONS L-D-23). A dispatcher that dies mid-call
+leaves the delivery to be tried again when the lease runs out: at-least-once, which receivers absorb by
+`X-Ledger-Event-Id`. Each POST carries the event's JSON envelope as its body,
+`X-Ledger-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>` (receivers compare in constant time and
+refuse timestamps older than 5 minutes) and `X-Ledger-Event-Id`. A `2xx` makes the delivery `DELIVERED`; anything else
+(another status, a timeout, a refused connection) is a failed attempt, retried after 1 s, 5 s, 30 s, 2 min, 10 min,
+1 h, 6 h, then every 6 h, until the 10th failure marks it `DEAD`.
+
+URLs (`WebhookUrls`) must be `http` or `https` with no user name or password, and every address the host resolves to
+must be public: loopback, private, link-local (the cloud metadata address included), shared (100.64/10), any-local,
+multicast and IPv6 unique-local addresses are refused, and IPv4 inside IPv6 is judged as IPv4. The check runs at
+registration and again before every attempt, because what a name resolves to can change. What it doesn't close: the
+HTTP client resolves the name once more when it connects, so a name that switches to a private address in between
+(DNS rebinding) gets through; production would pin the connection to the checked address or send deliveries through
+an egress proxy that refuses private addresses. Redirects are not followed, and response bodies are read and thrown
+away, never kept. `ledger.webhooks.allow-loopback=true` lets URLs point at 127.0.0.1, for the tests' receiver only.
 
 **Reconciliation** (`ReconciliationJob`) records a run as RUNNING, then runs every check (`ReconciliationChecks`) in
 one `REPEATABLE READ READ ONLY` transaction, so they all describe one moment and a posting that commits halfway

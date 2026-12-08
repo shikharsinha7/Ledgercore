@@ -8,15 +8,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import org.apache.kafka.clients.admin.Admin;
-import org.apache.kafka.clients.admin.AdminClientConfig;
-import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.KafkaException;
-import org.apache.kafka.common.errors.TopicExistsException;
 import org.apache.kafka.common.serialization.StringSerializer;
 
 /**
@@ -29,28 +25,22 @@ import org.apache.kafka.common.serialization.StringSerializer;
  * can't write it twice). Neither stops the duplicates the outbox itself can make, when a batch is acknowledged but
  * never marked: those carry the same {@code event_id}, and consumers skip them.
  *
- * <p>The producer and the topic are made on first use, so the app starts whether or not Kafka is up. If a send fails
- * the producer is thrown away, and the next round makes a new one: a broker that was unreachable, or a name that
- * didn't resolve, gets a clean start instead of a client retrying in the background between rounds.
+ * <p>The producer and the topic ({@link KafkaTopic}) are made on first use, so the app starts whether or not Kafka
+ * is up. If a send fails the producer is thrown away, and the next round makes a new one: a broker that was
+ * unreachable, or a name that didn't resolve, gets a clean start instead of a client retrying in the background
+ * between rounds.
  */
 public class KafkaEventSink implements EventSink {
 
     /** How long one batch may wait for Kafka before the round fails: metadata, the send and the acknowledgements. */
     static final Duration SEND_TIMEOUT = Duration.ofSeconds(10);
 
-    private final String bootstrapServers;
-    private final String topic;
-    private final int partitions;
-    private final short replicationFactor;
+    private final KafkaTopic topic;
 
     private KafkaProducer<String, String> producer;
-    private boolean topicExists;
 
-    public KafkaEventSink(String bootstrapServers, String topic, int partitions, short replicationFactor) {
-        this.bootstrapServers = bootstrapServers;
+    public KafkaEventSink(KafkaTopic topic) {
         this.topic = topic;
-        this.partitions = partitions;
-        this.replicationFactor = replicationFactor;
     }
 
     /** The producer settings. */
@@ -76,7 +66,7 @@ public class KafkaEventSink implements EventSink {
             KafkaProducer<String, String> kafka = producer();
             List<Future<RecordMetadata>> acks = new ArrayList<>(events.size());
             for (OutboxEvent event : events) {
-                Future<RecordMetadata> ack = kafka.send(new ProducerRecord<>(topic, event.aggregateId(), event.message()));
+                Future<RecordMetadata> ack = kafka.send(new ProducerRecord<>(topic.name(), event.aggregateId(), event.message()));
                 if (ack.isDone()) {
                     // Failed before it was even queued, usually because no partition information arrived within
                     // max.block.ms. Stop here: every further send would wait max.block.ms again (100 sends, 500 s).
@@ -103,31 +93,12 @@ public class KafkaEventSink implements EventSink {
         discardProducer();
     }
 
-    private KafkaProducer<String, String> producer() throws ExecutionException, InterruptedException,
-            TimeoutException {
-        if (!topicExists) {
-            createTopic();
-            topicExists = true;
-        }
+    private KafkaProducer<String, String> producer() {
+        topic.ensureExists();
         if (producer == null) {
-            producer = new KafkaProducer<>(producerConfig(bootstrapServers));
+            producer = new KafkaProducer<>(producerConfig(topic.bootstrapServers()));
         }
         return producer;
-    }
-
-    /** The topic, with its partitions: done here so it doesn't depend on how the broker creates topics by itself. */
-    private void createTopic() throws ExecutionException, InterruptedException, TimeoutException {
-        try (Admin admin = Admin.create(Map.of(
-                AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers,
-                AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, 5_000,
-                AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, (int) SEND_TIMEOUT.toMillis()))) {
-            admin.createTopics(List.of(new NewTopic(topic, partitions, replicationFactor))).all()
-                    .get(SEND_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
-        } catch (ExecutionException e) {
-            if (!(e.getCause() instanceof TopicExistsException)) {
-                throw e;
-            }
-        }
     }
 
     private void discardProducer() {

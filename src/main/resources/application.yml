@@ -27,8 +27,8 @@ spring:
   task:
     scheduling:
       pool:
-        # The schedules (hold expiry, the outbox publisher) share these threads; with more than one, a slow round of
-        # one doesn't hold up the others.
+        # One thread for each schedule (hold expiry, the outbox publisher, the webhook consumer, webhook deliveries),
+        # so a slow round of one doesn't hold up the others.
         size: 4
 
 management:
@@ -72,6 +72,19 @@ ledger:
       partitions: 3
       # 1 because Compose runs one broker; a real cluster would use 3, with min.insync.replicas 2 (SCALING.md)
       replication-factor: 1
+  webhooks:
+    # The consumer reads the events topic and creates one delivery per active endpoint of the event's tenant; the
+    # dispatcher sends due deliveries every dispatch-interval, batch-size at a time, each call bounded by
+    # request-timeout, and claims them for lease so no one else sends them meanwhile. consume / dispatch: false switch
+    # them off (the tests do). allow-loopback lets webhook URLs point at 127.0.0.1: for tests only.
+    consume: true
+    dispatch: true
+    poll-interval: 100ms
+    dispatch-interval: 1s
+    batch-size: 10
+    request-timeout: 10s
+    lease: 30s
+    allow-loopback: false
 
 logging:
   level:

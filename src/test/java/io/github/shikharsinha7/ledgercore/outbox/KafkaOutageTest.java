@@ -3,11 +3,14 @@ package io.github.shikharsinha7.ledgercore.outbox;
 import static io.github.shikharsinha7.ledgercore.support.TransferCommands.transfer;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.shikharsinha7.ledgercore.config.Transactions;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Posted;
 import io.github.shikharsinha7.ledgercore.posting.TransferService;
 import io.github.shikharsinha7.ledgercore.support.Kafka;
 import io.github.shikharsinha7.ledgercore.support.LedgerFixtures;
 import io.github.shikharsinha7.ledgercore.support.OwnDatabase;
+import io.github.shikharsinha7.ledgercore.webhooks.EventIntake;
+import io.github.shikharsinha7.ledgercore.webhooks.WebhookConsumer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
@@ -20,12 +23,14 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Failure L-F-15, end to end with real parts: the publisher, the Kafka sink, a broker, and postings from the real
- * transfer code. While the broker doesn't answer, postings carry on and their events wait in the outbox; once it
- * answers again, every one of them reaches the topic.
+ * Failure L-F-15, end to end with real parts: postings from the real transfer code, the publisher, the Kafka sink, a
+ * broker, and the webhook consumer. While the broker doesn't answer, postings carry on and their events wait in the
+ * outbox; once it answers again, every one of them reaches the topic, and the consumer handles each exactly once.
  */
 class KafkaOutageTest {
 
@@ -44,14 +49,18 @@ class KafkaOutageTest {
     }
 
     @Test
-    void eventsPostedWhileKafkaIsDownAllReachTheTopicOnceItIsBack() throws InterruptedException {
+    void eventsPostedWhileKafkaIsDownReachTheTopicAndTheConsumerExactlyOnceOnceItIsBack() throws InterruptedException {
         TransferService transfers = db.transfers();
         LedgerFixtures ledger = new LedgerFixtures(db.owner());
         UUID tenant = ledger.newTenant();
         long funding = ledger.newFunding(tenant);
         List<Long> customers = ledger.newCustomers(tenant, 20);
+        UUID endpoint = UUID.randomUUID();
+        db.owner().jdbc().sql("INSERT INTO webhook_endpoints (id, tenant_id, url, secret) VALUES (:id, :t, 'https://a.example/h', 's')")
+                .param("id", endpoint).param("t", tenant).update();
         String topic = "outage-test-" + UUID.randomUUID();
-        KafkaEventSink sink = new KafkaEventSink(Kafka.bootstrapServers(), topic, 3, (short) 1);
+        KafkaTopic eventsTopic = new KafkaTopic(Kafka.bootstrapServers(), topic, 3, (short) 1);
+        KafkaEventSink sink = new KafkaEventSink(eventsTopic);
         try (OutboxPublisher publisher = new OutboxPublisher(db::openAppConnection, sink, 100, Duration.ofMillis(200),
                 Duration.ofSeconds(2))) {
             transfers.transfer(transfer(tenant, funding, customers.getFirst(), 100));
@@ -96,6 +105,27 @@ class KafkaOutageTest {
         assertThat(byEvent.values()).allSatisfy(copies -> assertThat(new HashSet<>(copies)).hasSize(1));
         System.out.printf("Kafka outage: %d events, %d records on the topic (%d copies)%n", stored.size(),
                 records.size(), records.size() - stored.size());
+
+        // The plan's acceptance: every event arrives exactly once at the consumer, copies and all.
+        EventIntake intake = new EventIntake(new Transactions(new DataSourceTransactionManager(db.app())),
+                JdbcClient.create(db.app()));
+        try (WebhookConsumer consumer = new WebhookConsumer(Kafka.bootstrapServers(), "outage-" + UUID.randomUUID(),
+                eventsTopic, intake, Duration.ofMillis(200), Duration.ofSeconds(1))) {
+            Instant until = Instant.now().plus(Duration.ofSeconds(60));
+            while (count("SELECT count(*) FROM processed_events") < stored.size() && Instant.now().isBefore(until)) {
+                consumer.pollOnce(Duration.ofMillis(500));
+            }
+        }
+        assertThat(new HashSet<>(db.owner().jdbc().sql("SELECT event_id FROM processed_events")
+                .query(UUID.class).list())).isEqualTo(stored);
+        assertThat(count("SELECT count(*) FROM webhook_deliveries WHERE endpoint_id = '" + endpoint + "'"))
+                .isEqualTo(stored.size());
+        assertThat(count("SELECT count(*) FROM (SELECT event_id FROM webhook_deliveries GROUP BY event_id "
+                + "HAVING count(*) > 1) copies")).isZero();
+    }
+
+    private static long count(String sql) {
+        return db.owner().jdbc().sql(sql).query(Long.class).single();
     }
 
     private static UUID eventId(String message) {

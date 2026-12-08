@@ -59,6 +59,8 @@ public enum ErrorCode {
     IDEMPOTENCY_KEY_REUSED(422),
     /** Account creation: the tenant already has an account with this {@code external_ref}. */
     EXTERNAL_REF_TAKEN(409),
+    /** Webhook registration: the tenant already has an endpoint with this URL. */
+    WEBHOOK_URL_TAKEN(409),
     /** A bug, including a CHECK violation: the database caught a rule the code should have enforced. */
     INTERNAL(500),
     /** The database couldn't do it now (retries ran out, a timeout, no connection). Retry with the same key. */

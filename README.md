@@ -13,8 +13,9 @@ reason predicted. Week 4 added holds (authorized, then captured all or in part, 
 void and expiry racing for one hold have exactly one winner), reversals (at most one per transaction), and a
 reconciliation job that checks every cached number against the journal and names what disagrees. Week 5 so far: the
 outbox publisher, one running instance at a time (chosen by a PostgreSQL advisory lock), sending every event to Kafka
-and marking it sent only once Kafka has acknowledged it; with Kafka down, events wait in the outbox. Next: webhooks,
-API keys and the crash test.
+and marking it sent only once Kafka has acknowledged it (with Kafka down, events wait in the outbox); and webhooks: a
+consumer that handles each event exactly once however many copies Kafka delivers, and signed deliveries to tenants'
+URLs, retried with growing waits and given up after 10 failures. Next: API keys and the crash test.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
@@ -45,7 +46,10 @@ client ──HTTP──► TransferController ──► TransferService: retry l
             PostgreSQL 16: idempotency_records · accounts · transactions + entries · outbox_events
                                               ┆
                                               ▼
-                OutboxPublisher (one instance at a time) → Kafka topic ledger.events; next: webhooks
+                OutboxPublisher (one instance at a time) → Kafka topic ledger.events
+                                              │
+                                              ▼
+                WebhookConsumer (dedupe by event_id) → webhook_deliveries → DeliveryDispatcher → signed POSTs
 ```
 
 One `POST /v1/transfers`, under the default strategy, in one transaction:
@@ -135,6 +139,16 @@ curl -i -X POST localhost:8080/admin/reconcile -H 'Authorization: Bearer dev-adm
 curl localhost:8080/admin/reconciliation-runs/1 -H 'Authorization: Bearer dev-admin-token'   # "status":"CLEAN"
 ```
 
+Webhooks (with `--profile events`): register a URL, and every later event of the tenant is POSTed to it, signed with
+the secret in the answer. The URL must resolve to a public address, so `localhost` won't do; a public request
+inspector such as webhook.site shows the deliveries arrive. The log shows each one's state:
+
+```
+curl -X POST localhost:8080/v1/webhook-endpoints -H "X-Tenant-Id: $TENANT" -H 'Content-Type: application/json' \
+     -d '{"url":"https://webhook.site/<your-id>"}'          # answers with "secret": keep it, it's shown once
+curl localhost:8080/v1/webhook-deliveries -H "X-Tenant-Id: $TENANT"
+```
+
 ## Run the tests
 
 Needs JDK 25 and a running Docker daemon: the tests start a real PostgreSQL 16 and a Kafka broker with
@@ -191,6 +205,8 @@ notes (what breaks first at 10x and 100x) come in week 6.
 | `POST /v1/holds/{id}/void` | Releases a hold without charging it; needs an `Idempotency-Key` |
 | `GET /v1/transactions/{id}` | A posted transaction, its entries, and whether it has been reversed |
 | `POST /v1/transactions/{id}/reverse` | Undoes a transaction with a new one that negates it, at most once; needs an `Idempotency-Key` |
+| `POST /v1/webhook-endpoints` | Registers a URL for the tenant's events; the answer shows the signing secret, once |
+| `GET /v1/webhook-deliveries` | The delivery log, newest first, optionally by `status` (`PENDING`, `DELIVERED`, `DEAD`) |
 | `POST /admin/reconcile` | Starts a reconciliation run (admin token); `GET /admin/reconciliation-runs/{id}` gives its findings |
 
 Errors are `application/problem+json` with a `code`, such as `INSUFFICIENT_FUNDS`, `IDEMPOTENCY_KEY_REUSED`,
@@ -207,13 +223,15 @@ src/main/java/.../ledgercore/
   reversal/       undoing a posted transaction
   reconcile/      checking the cached numbers against the journal
   idempotency/    claiming keys and storing answers
-  outbox/         the events each posting writes, and the publisher that sends them on
+  outbox/         the events each posting writes, and the publisher that sends them to Kafka
+  webhooks/       the consumer that turns events into deliveries, and the dispatcher that sends them
   config/, domain/
 src/main/resources/db/migration/   the schema (V1), the database roles (V2), one more reconciliation finding (V3)
 src/test/java/.../ledgercore/
   schema/         what the database itself refuses
   posting/, idempotency/, holds/, reversal/, api/     behaviour, per strategy where it matters
-  reconcile/, outbox/   the reconciliation job and the outbox publisher, each on a database of its own
+  reconcile/, outbox/, webhooks/   reconciliation, the publisher, the consumer and the dispatcher, each on a
+                  database of its own; Kafka and an HTTP receiver where they need one
   invariants/     the randomized suite and the invariant checker
   mutants/        deliberately broken strategies the tests must catch
 docs/             design, invariants, failure modes, status
@@ -221,8 +239,11 @@ docs/             design, invariants, failure modes, status
 
 ## Limitations and what's next
 
-- Week 5, still to come: webhooks, API keys instead of the `X-Tenant-Id` header, and a crash test that kills the app
-  with `SIGKILL` mid-run.
+- Week 5, still to come: API keys instead of the `X-Tenant-Id` header, and a crash test that kills the app with
+  `SIGKILL` mid-run.
+- Webhook endpoints can't be listed, changed, rotated or deleted through the API in v1. URLs are checked against
+  internal addresses at registration and before each attempt, but a name that changes what it resolves to between the
+  check and the connection (DNS rebinding) isn't stopped; production would send deliveries through an egress proxy.
 - Week 6: metrics, a Grafana dashboard, the k6 benchmark, scaling notes, and the demo clip.
 - Known: under SERIALIZABLE, a small accounts table makes almost every pair of concurrent transfers conflict, because
   PostgreSQL scans the whole table and locks it for reading. Money stays right, but more requests end in `503`. It is

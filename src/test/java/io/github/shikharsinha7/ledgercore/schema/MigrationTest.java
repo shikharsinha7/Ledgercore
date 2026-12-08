@@ -29,7 +29,7 @@ class MigrationTest {
     void everyMigrationIsAppliedByTheOwner() {
         MigrationInfo[] applied = flyway.info().applied();
 
-        assertThat(applied).extracting(info -> info.getVersion().getVersion()).containsExactly("1", "2", "3");
+        assertThat(applied).extracting(info -> info.getVersion().getVersion()).containsExactly("1", "2", "3", "4");
         assertThat(applied).allSatisfy(info -> {
             assertThat(info.getState().isFailed()).isFalse();
             assertThat(info.getInstalledBy()).isEqualTo("ledger_owner");
