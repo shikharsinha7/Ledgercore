@@ -67,12 +67,13 @@ class AdminApiTest {
     void withoutTheAdminTokenEveryAdminRequestIs401() {
         Response none = http.postAs("application/json", "/admin/reconcile", "");
         Response wrong = http.postAs("application/json", "/admin/reconcile", "", "Authorization", "Bearer nope");
-        Response tenantsHeader = http.get("/admin/reconciliation-runs/1", "X-Tenant-Id", tenant.toString());
+        Response tenantsKey = http.get("/admin/reconciliation-runs/1", "Authorization",
+                new LedgerFixtures(owner).bearer(tenant));
 
         assertThat(none.status()).isEqualTo(401);
         assertThat(json.readTree(none.body()).get("code").asString()).isEqualTo("UNAUTHENTICATED");
         assertThat(wrong.status()).isEqualTo(401);
-        assertThat(tenantsHeader.status()).isEqualTo(401);
+        assertThat(tenantsKey.status()).isEqualTo(401);
     }
 
     /**

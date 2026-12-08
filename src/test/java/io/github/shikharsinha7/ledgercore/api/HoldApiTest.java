@@ -32,6 +32,7 @@ class HoldApiTest {
 
     private Http http;
     private UUID tenant;
+    private String auth;
     private long alice;
 
     @BeforeEach
@@ -39,6 +40,7 @@ class HoldApiTest {
         http = new Http(port);
         LedgerFixtures ledger = new LedgerFixtures(Db.asOwner(postgres));
         tenant = ledger.newTenant();
+        auth = ledger.bearer(tenant);
         alice = ledger.newCustomer(tenant);
         ledger.deposit(tenant, ledger.newFunding(tenant), alice, 1_000);
     }
@@ -81,7 +83,7 @@ class HoldApiTest {
 
     @Test
     void aBadRequestIs400AndReservesNothing() {
-        Response noKey = http.post("/v1/holds", body(alice, 600, 3_600), "X-Tenant-Id", tenant.toString());
+        Response noKey = http.post("/v1/holds", body(alice, 600, 3_600), "Authorization", auth);
         Response tooShort = authorize(UUID.randomUUID().toString(), alice, 600, 59);
         Response tooLong = authorize(UUID.randomUUID().toString(), alice, 600, 604_801);
 
@@ -153,9 +155,9 @@ class HoldApiTest {
         String holdId = holdId(authorize(UUID.randomUUID().toString(), alice, 600, 3_600));
 
         Response captured = http.post("/v1/holds/" + holdId + "/capture", "{\"to_account_id\": " + bob + ", \"amount_minor\": 250}",
-                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", UUID.randomUUID().toString());
+                "Authorization", auth, "Idempotency-Key", UUID.randomUUID().toString());
         Response again = http.post("/v1/holds/" + holdId + "/capture", "{\"to_account_id\": " + bob + "}",
-                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", UUID.randomUUID().toString());
+                "Authorization", auth, "Idempotency-Key", UUID.randomUUID().toString());
 
         assertThat(captured.status()).isEqualTo(201);
         JsonNode body = json.readTree(captured.body());
@@ -173,9 +175,9 @@ class HoldApiTest {
         String holdId = holdId(authorize(UUID.randomUUID().toString(), alice, 600, 3_600));
 
         Response tooMuch = http.post("/v1/holds/" + holdId + "/capture", "{\"to_account_id\": " + bob + ", \"amount_minor\": 601}",
-                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", UUID.randomUUID().toString());
+                "Authorization", auth, "Idempotency-Key", UUID.randomUUID().toString());
         Response noDestination = http.post("/v1/holds/" + holdId + "/capture", "{}",
-                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", UUID.randomUUID().toString());
+                "Authorization", auth, "Idempotency-Key", UUID.randomUUID().toString());
 
         assertThat(tooMuch.status()).isEqualTo(422);
         assertThat(code(tooMuch)).isEqualTo("AMOUNT_EXCEEDS_HOLD");
@@ -185,15 +187,15 @@ class HoldApiTest {
 
     private Response authorize(String key, long account, long amount, long seconds) {
         return http.post("/v1/holds", body(account, amount, seconds),
-                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", key);
+                "Authorization", auth, "Idempotency-Key", key);
     }
 
     private Response voidHold(String holdId, String key, String body) {
         String path = "/v1/holds/" + holdId + "/void";
         if (body == null) {
-            return http.postAs("application/json", path, "", "X-Tenant-Id", tenant.toString(), "Idempotency-Key", key);
+            return http.postAs("application/json", path, "", "Authorization", auth, "Idempotency-Key", key);
         }
-        return http.post(path, body, "X-Tenant-Id", tenant.toString(), "Idempotency-Key", key);
+        return http.post(path, body, "Authorization", auth, "Idempotency-Key", key);
     }
 
     private static String body(long account, long amount, long seconds) {
@@ -207,7 +209,7 @@ class HoldApiTest {
     }
 
     private JsonNode account(long id) {
-        Response response = http.get("/v1/accounts/" + id, "X-Tenant-Id", tenant.toString());
+        Response response = http.get("/v1/accounts/" + id, "Authorization", auth);
         assertThat(response.status()).isEqualTo(200);
         return json.readTree(response.body());
     }

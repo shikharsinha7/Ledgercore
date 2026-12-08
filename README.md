@@ -15,7 +15,8 @@ reconciliation job that checks every cached number against the journal and names
 outbox publisher, one running instance at a time (chosen by a PostgreSQL advisory lock), sending every event to Kafka
 and marking it sent only once Kafka has acknowledged it (with Kafka down, events wait in the outbox); and webhooks: a
 consumer that handles each event exactly once however many copies Kafka delivers, and signed deliveries to tenants'
-URLs, retried with growing waits and given up after 10 failures. Next: API keys and the crash test.
+URLs, retried with growing waits and given up after 10 failures; and API keys, stored only as SHA-256 hashes. Next: the
+crash test.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
@@ -104,13 +105,14 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-s
 
 ## Try it
 
-Until API keys exist, a request names its tenant in an `X-Tenant-Id` header (local use only). Create a tenant and its
-funding account (money enters the ledger from there), then a customer account:
+Every `/v1` request carries a tenant's API key (`Authorization: Bearer lc_...`). Tenants and keys are made by an
+admin script that runs as the database owner, never through the API. It creates the tenant, its funding account (money
+enters the ledger from there) and its first key, and prints them; the key is shown only here:
 
 ```
-docker compose exec -T postgres psql -U ledger_owner -d ledger < ops/dev-tenant.sql   # prints tenant, funding_account
-TENANT=<tenant>; FUNDING=<funding_account>
-curl -X POST localhost:8080/v1/accounts -H "X-Tenant-Id: $TENANT" -H 'Content-Type: application/json' \
+docker compose exec -T postgres psql -U ledger_owner -d ledger -v name=acme -v currency=INR < ops/new-tenant.sql
+KEY=<api_key>; FUNDING=<funding_account>; AUTH="Authorization: Bearer $KEY"
+curl -X POST localhost:8080/v1/accounts -H "$AUTH" -H 'Content-Type: application/json' \
      -d '{"currency":"INR","external_ref":"alice"}'                                     # answers with the new "id"
 ALICE=<id>
 ```
@@ -119,10 +121,10 @@ Move ₹1,000 into it (amounts are minor units: 100000 paise). Run the same comm
 first one again, marked `Idempotent-Replay: true`, and the money moves once.
 
 ```
-curl -i -X POST localhost:8080/v1/transfers -H "X-Tenant-Id: $TENANT" -H 'Content-Type: application/json' \
+curl -i -X POST localhost:8080/v1/transfers -H "$AUTH" -H 'Content-Type: application/json' \
      -H 'Idempotency-Key: deposit-1' \
      -d "{\"from_account_id\":$FUNDING,\"to_account_id\":$ALICE,\"amount_minor\":100000,\"currency\":\"INR\"}"
-curl localhost:8080/v1/accounts/$ALICE -H "X-Tenant-Id: $TENANT"
+curl localhost:8080/v1/accounts/$ALICE -H "$AUTH"
 ```
 
 Reserve ₹300 with a hold, then charge ₹200 of it to a second account (create `$BOB` like Alice); the other ₹100 is
@@ -130,23 +132,26 @@ released. Then check every cached number against the journal (Compose sets the a
 local use only):
 
 ```
-curl -X POST localhost:8080/v1/holds -H "X-Tenant-Id: $TENANT" -H 'Content-Type: application/json' \
+curl -X POST localhost:8080/v1/holds -H "$AUTH" -H 'Content-Type: application/json' \
      -H 'Idempotency-Key: hold-1' \
      -d "{\"account_id\":$ALICE,\"amount_minor\":30000,\"currency\":\"INR\",\"expires_in_seconds\":3600}"   # answers with "hold_id"
-curl -X POST localhost:8080/v1/holds/<hold_id>/capture -H "X-Tenant-Id: $TENANT" -H 'Content-Type: application/json' \
+curl -X POST localhost:8080/v1/holds/<hold_id>/capture -H "$AUTH" -H 'Content-Type: application/json' \
      -H 'Idempotency-Key: capture-1' -d "{\"to_account_id\":$BOB,\"amount_minor\":20000}"
 curl -i -X POST localhost:8080/admin/reconcile -H 'Authorization: Bearer dev-admin-token'    # 202 and a Location
 curl localhost:8080/admin/reconciliation-runs/1 -H 'Authorization: Bearer dev-admin-token'   # "status":"CLEAN"
 ```
+
+More keys for a tenant, and revoking one (for rotation): `ops/new-api-key.sql` and `ops/revoke-api-key.sql`; each
+says how to run it at its top.
 
 Webhooks (with `--profile events`): register a URL, and every later event of the tenant is POSTed to it, signed with
 the secret in the answer. The URL must resolve to a public address, so `localhost` won't do; a public request
 inspector such as webhook.site shows the deliveries arrive. The log shows each one's state:
 
 ```
-curl -X POST localhost:8080/v1/webhook-endpoints -H "X-Tenant-Id: $TENANT" -H 'Content-Type: application/json' \
+curl -X POST localhost:8080/v1/webhook-endpoints -H "$AUTH" -H 'Content-Type: application/json' \
      -d '{"url":"https://webhook.site/<your-id>"}'          # answers with "secret": keep it, it's shown once
-curl localhost:8080/v1/webhook-deliveries -H "X-Tenant-Id: $TENANT"
+curl localhost:8080/v1/webhook-deliveries -H "$AUTH"
 ```
 
 ## Run the tests
@@ -239,8 +244,7 @@ docs/             design, invariants, failure modes, status
 
 ## Limitations and what's next
 
-- Week 5, still to come: API keys instead of the `X-Tenant-Id` header, and a crash test that kills the app with
-  `SIGKILL` mid-run.
+- Week 5, still to come: a crash test that kills the app with `SIGKILL` mid-run.
 - Webhook endpoints can't be listed, changed, rotated or deleted through the API in v1. URLs are checked against
   internal addresses at registration and before each attempt, but a name that changes what it resolves to between the
   check and the connection (DNS rebinding) isn't stopped; production would send deliveries through an egress proxy.

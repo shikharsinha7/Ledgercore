@@ -1,5 +1,6 @@
 package io.github.shikharsinha7.ledgercore.support;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,9 +22,21 @@ public final class LedgerFixtures {
     public static final String INR = "INR";
 
     private final Db owner;
+    private final Map<UUID, String> keys = new HashMap<>();
 
     public LedgerFixtures(Db owner) {
         this.owner = owner;
+    }
+
+    /** A new API key for the tenant, made by {@code ops/new-api-key.sql} as written. */
+    public String newApiKey(UUID tenant) {
+        return (String) OpsScripts.run(owner, "new-api-key.sql", Map.of("tenant", tenant.toString())).getFirst()
+                .get("api_key");
+    }
+
+    /** {@code Authorization} header value for the tenant: {@code Bearer} and a key made for it once. */
+    public String bearer(UUID tenant) {
+        return "Bearer " + keys.computeIfAbsent(tenant, this::newApiKey);
     }
 
     public UUID newTenant() {

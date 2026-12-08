@@ -16,10 +16,7 @@ public enum ErrorCode {
     /** {@code amount_minor} is missing, not a whole number, or outside 1 to 10^12. */
     INVALID_AMOUNT(400),
 
-    /**
-     * No valid tenant (until API keys arrive: a missing, malformed or unknown {@code X-Tenant-Id}), or, on
-     * {@code /admin}, no valid admin token.
-     */
+    /** A missing, malformed, unknown or revoked API key, or, on {@code /admin}, no valid admin token. */
     UNAUTHENTICATED(401),
 
     // ----- business rejections: stored with the key and replayed -----

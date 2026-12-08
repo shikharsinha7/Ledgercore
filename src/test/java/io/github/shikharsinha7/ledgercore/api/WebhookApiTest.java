@@ -91,7 +91,7 @@ class WebhookApiTest {
             assertThat(json.readTree(response.body()).get("code").stringValue()).isEqualTo("INVALID_REQUEST");
         }
         assertThat(http.post("/v1/webhook-endpoints", "{\"url\": \"" + url + "\", \"events\": []}",
-                "X-Tenant-Id", tenant.toString()).status()).isEqualTo(400);
+                "Authorization", ledger.bearer(tenant)).status()).isEqualTo(400);
         assertThat(Db.asOwner(postgres).jdbc().sql("SELECT count(*) FROM webhook_endpoints WHERE tenant_id = :t")
                 .param("t", tenant).query(Long.class).single()).isZero();
     }
@@ -116,10 +116,10 @@ class WebhookApiTest {
     }
 
     private Response register(UUID who, String endpointUrl) {
-        return http.post("/v1/webhook-endpoints", "{\"url\": \"" + endpointUrl + "\"}", "X-Tenant-Id", who.toString());
+        return http.post("/v1/webhook-endpoints", "{\"url\": \"" + endpointUrl + "\"}", "Authorization", ledger.bearer(who));
     }
 
     private Response deliveries(UUID who, String query) {
-        return http.get("/v1/webhook-deliveries" + query, "X-Tenant-Id", who.toString());
+        return http.get("/v1/webhook-deliveries" + query, "Authorization", ledger.bearer(who));
     }
 }

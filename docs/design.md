@@ -137,16 +137,19 @@ the test class and method that checks it, and `InvariantChecker` has one method 
 Base path `/v1`. JSON bodies with snake_case field names. Errors use `application/problem+json` (RFC 9457) with an
 extra `code` field. Amounts are integers in minor units.
 
-**Who is calling.** `Authorization: Bearer <api-key>`; the SHA-256 of the key identifies the tenant (week 5). Until
-the auth step lands, a temporary Spring MVC interceptor reads the tenant id from an `X-Tenant-Id` header and checks it
-exists (`401 UNAUTHENTICATED` otherwise, the same answer for a missing, malformed or unknown id). Both put the tenant
-in the same request attribute, so controllers do not change when the temporary interceptor is replaced. (An
-interceptor rather than a servlet filter: Spring Boot creates filters while it starts the web server, before other
+**Who is calling.** `Authorization: Bearer <api-key>`. `ApiKeyInterceptor`, a Spring MVC interceptor on `/v1/**`,
+hashes the key with SHA-256 and looks the hash up in `api_keys` (unique), skipping revoked keys; the tenant goes into a
+request attribute the controllers read. A missing, malformed, unknown or revoked key gets the same
+`401 UNAUTHENTICATED`. Keys are `lc_` and 64 hex digits (244 random bits from two `gen_random_uuid()` calls), shown
+once by the script that makes them; the database keeps the hash and the first 8 characters (to tell keys apart in
+logs), never the key. A fast hash is enough because the key is random, not chosen by a person (DECISIONS L-D-24).
+(An interceptor rather than a servlet filter: Spring Boot creates filters while it starts the web server, before other
 beans, and a filter that needs the database pulls the connection pool and Flyway forward into that moment. Found in
 week 1, when the tests' container URL wasn't registered yet at that point.)
 
-**Tenants and system accounts are not created through the API.** An admin script that runs as the database owner
-creates a tenant, its API key and its `FUNDING` account (week 5). `POST /v1/accounts` therefore refuses
+**Tenants and system accounts are not created through the API.** Admin scripts in `ops/` run as the database owner:
+`new-tenant.sql` creates a tenant, its `FUNDING` account and its first API key; `new-api-key.sql` adds a key (to rotate:
+add, switch clients, revoke); `revoke-api-key.sql` revokes one by its prefix. The tests run these scripts as written. `POST /v1/accounts` therefore refuses
 `allow_negative: true`. (The plan allowed it for "admin keys", but `api_keys` has no admin flag; keeping system
 accounts out of the API is the smaller change and needs no schema change.)
 

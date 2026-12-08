@@ -313,3 +313,21 @@ may get it twice; receivers dedupe by `X-Ledger-Event-Id`, as they must anyway. 
 calls run in parallel, each bounded by 10 s, so a batch takes about 10 s at worst.
 Revisit if: deliveries needed per-endpoint limits (one slow tenant's endpoint shouldn't take every slot); then claim
 per endpoint, which is what a job queue like TaskRelay would do.
+
+## L-D-24  API keys: random, stored as SHA-256, made by scripts as the owner  (recorded 2026-12-08)
+
+Question: how does a request prove which tenant it's for, and where do keys come from?
+Options for the hash: A. SHA-256 of the key. B. A slow password hash (bcrypt, Argon2). Options for making keys: C. An
+admin API. D. SQL scripts run as the database owner.
+Chosen: A and D.
+Why: a key is 244 random bits (`lc_` and two `gen_random_uuid()`, which PostgreSQL draws from its cryptographically
+strong generator), so guessing it is hopeless however fast the hash. Slow hashes exist for secrets people choose,
+which can be guessed; for a random key they only add tens of milliseconds to every request, and they can't be looked
+up by value (each needs its own salt), so every request would have to try every key. SHA-256 is one indexed lookup
+(`key_hash` is unique). The database never holds the key: `ApiKeyTest.theNewTenantScriptMakesATenantItsFundingAccountAndAWorkingKey`
+checks only the first 8 characters and the hash are stored. Scripts, because making a tenant also makes a system
+account that may go negative, which the API deliberately can't do, and an admin API would need its own auth and
+endpoints for little gain. The tests run the scripts as written (`OpsScripts`), so a broken script fails a test.
+Costs: a leaked database dump lets nobody in (hashes only), but a leaked key works until revoked; there's no expiry.
+Revisit if: keys needed scopes or expiry, or tenants needed to manage their own keys; then an admin API, with its
+own audit trail.

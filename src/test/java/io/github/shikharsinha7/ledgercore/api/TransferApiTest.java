@@ -33,6 +33,7 @@ class TransferApiTest {
     private Http http;
     private UUID tenant;
     private long funding;
+    private String auth;
     private long alice;
     private long bob;
 
@@ -41,6 +42,7 @@ class TransferApiTest {
         http = new Http(port);
         LedgerFixtures ledger = new LedgerFixtures(Db.asOwner(postgres));
         tenant = ledger.newTenant();
+        auth = ledger.bearer(tenant);
         funding = ledger.newFunding(tenant);
         alice = ledger.newCustomer(tenant);
         bob = ledger.newCustomer(tenant);
@@ -94,7 +96,7 @@ class TransferApiTest {
                           "to_account_id": %d,
                           "from_account_id": %d
                         }""".formatted(bob, alice),
-                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", key);
+                "Authorization", auth, "Idempotency-Key", key);
 
         assertThat(retry.status()).isEqualTo(201);
         assertThat(retry.header("Idempotent-Replay")).contains("true");
@@ -113,7 +115,7 @@ class TransferApiTest {
 
     @Test
     void aMissingIdempotencyKeyIs400() {
-        Response response = http.post("/v1/transfers", body(alice, bob, 300), "X-Tenant-Id", tenant.toString());
+        Response response = http.post("/v1/transfers", body(alice, bob, 300), "Authorization", auth);
 
         assertProblem(response, 400, "MISSING_IDEMPOTENCY_KEY");
     }
@@ -129,7 +131,7 @@ class TransferApiTest {
         Response response = http.post("/v1/transfers", """
                         {"from_account_id": %d, "to_account_id": %d, "amount_minor": "300", "currency": "INR"}
                         """.formatted(alice, bob),
-                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", UUID.randomUUID().toString());
+                "Authorization", auth, "Idempotency-Key", UUID.randomUUID().toString());
 
         assertProblem(response, 400, "INVALID_AMOUNT");
         assertThat(availableMinor(alice)).isEqualTo(1_000);
@@ -140,7 +142,7 @@ class TransferApiTest {
         Response response = http.post("/v1/transfers", """
                         {"from_account_id": %d, "to_account_id": %d, "amount_minor": 300, "currency": "INR", "fee": 1}
                         """.formatted(alice, bob),
-                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", UUID.randomUUID().toString());
+                "Authorization", auth, "Idempotency-Key", UUID.randomUUID().toString());
 
         assertProblem(response, 400, "INVALID_REQUEST");
         assertThat(json.readTree(response.body()).get("detail").asString()).isEqualTo("unknown field \"fee\"");
@@ -149,23 +151,23 @@ class TransferApiTest {
     @Test
     void notJsonIs415() {
         Response response = http.postAs("text/plain", "/v1/transfers", body(alice, bob, 300),
-                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", UUID.randomUUID().toString());
+                "Authorization", auth, "Idempotency-Key", UUID.randomUUID().toString());
 
         assertThat(response.status()).isEqualTo(415);
         assertThat(response.contentType()).isEqualTo("application/problem+json");
     }
 
     @Test
-    void withoutAKnownTenantIs401() {
+    void withoutAValidApiKeyIs401() {
         Response noHeader = http.post("/v1/transfers", body(alice, bob, 300),
                 "Idempotency-Key", UUID.randomUUID().toString());
-        Response notAUuid = http.post("/v1/transfers", body(alice, bob, 300),
-                "X-Tenant-Id", "acme", "Idempotency-Key", UUID.randomUUID().toString());
+        Response notAKey = http.post("/v1/transfers", body(alice, bob, 300),
+                "Authorization", "Bearer acme", "Idempotency-Key", UUID.randomUUID().toString());
         Response unknown = http.post("/v1/transfers", body(alice, bob, 300),
-                "X-Tenant-Id", UUID.randomUUID().toString(), "Idempotency-Key", UUID.randomUUID().toString());
+                "Authorization", "Bearer lc_" + "0".repeat(64), "Idempotency-Key", UUID.randomUUID().toString());
 
         assertProblem(noHeader, 401, "UNAUTHENTICATED");
-        assertProblem(notAUuid, 401, "UNAUTHENTICATED");
+        assertProblem(notAKey, 401, "UNAUTHENTICATED");
         assertProblem(unknown, 401, "UNAUTHENTICATED");
         assertThat(json.readTree(unknown.body())).isEqualTo(json.readTree(noHeader.body()));
     }
@@ -219,7 +221,7 @@ class TransferApiTest {
 
     private Response transfer(String key, long from, long to, long amount) {
         return http.post("/v1/transfers", body(from, to, amount),
-                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", key);
+                "Authorization", auth, "Idempotency-Key", key);
     }
 
     private static String body(long from, long to, long amount) {
@@ -228,7 +230,7 @@ class TransferApiTest {
     }
 
     private long availableMinor(long account) {
-        Response response = http.get("/v1/accounts/" + account, "X-Tenant-Id", tenant.toString());
+        Response response = http.get("/v1/accounts/" + account, "Authorization", auth);
         assertThat(response.status()).isEqualTo(200);
         return json.readTree(response.body()).get("available_minor").asLong();
     }

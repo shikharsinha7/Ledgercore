@@ -106,7 +106,7 @@ class TransactionApiTest {
 
         Response unknownField = reverse(original, UUID.randomUUID().toString(), "{\"amount_minor\": 100}");
         Response noKey = http.postAs("application/json", "/v1/transactions/" + original + "/reverse", "",
-                "X-Tenant-Id", tenant.toString());
+                "Authorization", ledger.bearer(tenant));
 
         assertThat(unknownField.status()).isEqualTo(400);
         assertThat(noKey.status()).isEqualTo(400);
@@ -118,19 +118,19 @@ class TransactionApiTest {
         Response response = http.post("/v1/transfers",
                 "{\"from_account_id\": %d, \"to_account_id\": %d, \"amount_minor\": %d, \"currency\": \"INR\"}"
                         .formatted(alice, bob, amount),
-                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", UUID.randomUUID().toString());
+                "Authorization", ledger.bearer(tenant), "Idempotency-Key", UUID.randomUUID().toString());
         assertThat(response.status()).isEqualTo(201);
         return json.readTree(response.body()).get("transaction_id").asString();
     }
 
     private Response get(String id) {
-        return http.get("/v1/transactions/" + id, "X-Tenant-Id", tenant.toString());
+        return http.get("/v1/transactions/" + id, "Authorization", ledger.bearer(tenant));
     }
 
     private Response reverse(String id, String key, String body) {
         String path = "/v1/transactions/" + id + "/reverse";
         return http.postAs("application/json", path, body == null ? "" : body,
-                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", key);
+                "Authorization", ledger.bearer(tenant), "Idempotency-Key", key);
     }
 
     private String code(Response response) {

@@ -30,7 +30,7 @@ public class TransactionController {
 
     /** A plain read: no transaction needed, and a reversal committing a moment later is simply not seen yet. */
     @GetMapping("/v1/transactions/{id}")
-    public TransactionView get(@RequestAttribute(TenantInterceptor.TENANT) UUID tenantId, @PathVariable UUID id) {
+    public TransactionView get(@RequestAttribute(ApiKeyInterceptor.TENANT) UUID tenantId, @PathVariable UUID id) {
         return journal.findHeader(tenantId, id)
                 .map(header -> TransactionView.of(header, journal.lines(id), journal.reversalOf(id)))
                 .orElseThrow(() -> new ApiException(TRANSACTION_NOT_FOUND, "transaction " + id + " was not found"));
@@ -38,7 +38,7 @@ public class TransactionController {
 
     /** The body is optional; it may carry a {@code description} for the reversal. */
     @PostMapping("/v1/transactions/{id}/reverse")
-    public ResponseEntity<String> reverse(@RequestAttribute(TenantInterceptor.TENANT) UUID tenantId,
+    public ResponseEntity<String> reverse(@RequestAttribute(ApiKeyInterceptor.TENANT) UUID tenantId,
                                           @RequestHeader(name = TransferResponses.IDEMPOTENCY_KEY, required = false)
                                           String idempotencyKey,
                                           @PathVariable UUID id,

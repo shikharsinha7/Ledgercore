@@ -91,7 +91,7 @@ class AccountApiTest {
 
     @Test
     void anIdThatIsNotANumberIs400() {
-        Response response = http.get("/v1/accounts/abc", "X-Tenant-Id", tenant.toString());
+        Response response = http.get("/v1/accounts/abc", "Authorization", ledger.bearer(tenant));
 
         assertThat(response.status()).isEqualTo(400);
         assertThat(response.contentType()).isEqualTo("application/problem+json");
@@ -120,7 +120,7 @@ class AccountApiTest {
 
         UUID otherTenant = ledger.newTenant();
         Response theirs = http.post("/v1/accounts", "{\"currency\": \"INR\", \"external_ref\": \"cust-7\"}",
-                "X-Tenant-Id", otherTenant.toString());
+                "Authorization", ledger.bearer(otherTenant));
         assertThat(theirs.status()).isEqualTo(201);
     }
 
@@ -133,10 +133,10 @@ class AccountApiTest {
     }
 
     private Response create(String body) {
-        return http.post("/v1/accounts", body, "X-Tenant-Id", tenant.toString());
+        return http.post("/v1/accounts", body, "Authorization", ledger.bearer(tenant));
     }
 
     private Response get(long id) {
-        return http.get("/v1/accounts/" + id, "X-Tenant-Id", tenant.toString());
+        return http.get("/v1/accounts/" + id, "Authorization", ledger.bearer(tenant));
     }
 }

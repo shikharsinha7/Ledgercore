@@ -51,7 +51,7 @@ public class WebhookController {
     }
 
     @PostMapping(path = "/v1/webhook-endpoints", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<EndpointView> register(@RequestAttribute(TenantInterceptor.TENANT) UUID tenantId,
+    public ResponseEntity<EndpointView> register(@RequestAttribute(ApiKeyInterceptor.TENANT) UUID tenantId,
                                                  @RequestBody(required = false) String body) {
         String url = RegisterWebhookRequest.parse(body).url();
         urls.refusal(url).ifPresent(why -> {
@@ -66,7 +66,7 @@ public class WebhookController {
     }
 
     @GetMapping("/v1/webhook-deliveries")
-    public DeliveriesView deliveries(@RequestAttribute(TenantInterceptor.TENANT) UUID tenantId,
+    public DeliveriesView deliveries(@RequestAttribute(ApiKeyInterceptor.TENANT) UUID tenantId,
                                      @RequestParam(name = "status", required = false) String status) {
         if (status != null && !STATUSES.contains(status)) {
             throw new ApiException(INVALID_REQUEST, "status must be PENDING, DELIVERED or DEAD");

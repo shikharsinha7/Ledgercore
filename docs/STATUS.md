@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W5.3 (webhooks)   Last updated: 2026-12-08
+Project: LedgerCore   Step: W5.4 (API keys)   Last updated: 2026-12-08
 
 ## Checkpoint gates
 
@@ -45,8 +45,8 @@ Project: LedgerCore   Step: W5.3 (webhooks)   Last updated: 2026-12-08
 | W5.1 | `feat(outbox): transactional outbox with single-publisher poller` | done |
 | W5.2 | `feat(events): publish to Kafka with acks=all and idempotent producer` | done |
 | W5.3 | `feat(webhooks): consumer dedupe, signed deliveries, backoff and DEAD state` | done |
-| W5.4 | `feat(auth): API-key authentication with tenant scoping` | next |
-| W5.5 | `test(chaos): kill -9 mid-run, retry unknown requests, assert invariants` | |
+| W5.4 | `feat(auth): API-key authentication with tenant scoping` | done |
+| W5.5 | `test(chaos): kill -9 mid-run, retry unknown requests, assert invariants` | next |
 | W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | |
 
 ## Checks run
@@ -129,20 +129,24 @@ Project: LedgerCore   Step: W5.3 (webhooks)   Last updated: 2026-12-08
 | 2026-12-08 | Build sandbox | W5.3: `DeliveryDispatcherTest`'s lease test failing every time | not the dispatcher: the test started the slow dispatcher with `CompletableFuture.supplyAsync`, whose common pool has one worker on 2 CPUs; with that worker blocked, the HTTP client's answer never completed. Reproduced outside JUnit, and gone with the pool at 4 workers or with the dispatcher on a thread of its own, which is what the test now does. The app runs the dispatcher on a scheduler thread and never blocks the common pool |
 | 2026-12-08 | Build sandbox | W5.3: 26 code mutants (intake: no `processed_events` check, deliveries without `ON CONFLICT`, every tenant's endpoints, inactive endpoints too, no batch transaction; consumer: offsets before the database, auto-commit on, offsets never committed, the consumer kept after a failure; dispatcher: no lease, the result not fenced by `attempts`, redirects followed, the URL not checked before an attempt, never `DEAD`, no signature; signer: timestamp not signed, no age check, an ordinary string comparison; URLs: private ranges, link-local, IPv4 inside IPv6, NAT64; the API not checking the URL; no V4 constraint; schedules: a failed dispatch not caught, the consumer off unless asked) | 23 of 26 caught. The 3 survivors were predicted: deliveries without `ON CONFLICT` (the `processed_events` check comes first, so it's a second guard); an ordinary string comparison in `Signer.verify` (same answers, only the timing differs); the schedule's catch (Spring keeps a repeating schedule going after an exception anyway; the catch makes the log one line). A fourth survived in the first run: Java already turns `::ffff:a.b.c.d` into IPv4, so the unwrapping never ran. The check now also covers what Java doesn't turn (`::a.b.c.d`, NAT64 `64:ff9b::/96`), and its mutants fail. One mutant didn't compile at first and was rewritten |
 | 2026-12-08 | Build sandbox | W5.3: image build, `docker compose --profile events up`, a tenant, webhook endpoints, two transfers | `http://127.0.0.1:8080/admin/reconcile` refused with `400` ("resolves to 127.0.0.1, which is not a public address"); a public address registered (`201` with a `whsec_` secret), the same URL again `409 WEBHOOK_URL_TAKEN` naming it. Two transfers: both events consumed (`processed_events` 2), two deliveries, each attempted twice within 25 s (the sandbox can't reach the internet, so both timed out at 10 s) and waiting for the third try 5 s after the second, as scheduled |
+| 2026-12-08 | Build sandbox | W5.4: `./mvnw verify` in a clean folder with an empty Maven cache | 465 tests green |
+| 2026-12-08 | Build sandbox | W5.4: 9 mutants (revoked keys still working; the interceptor not registered; any scheme accepted; a different hash; `new-tenant.sql` storing a different key than it prints, or a funding account that can't go negative; `revoke-api-key.sql` ignoring the tenant; `new-api-key.sql` keying the wrong tenant; no length cap) | 8 of 9 caught. The survivor was predicted: an over-long key isn't in the table either, so it gets the same 401; the cap only saves a lookup. The scripts' mutants were caught because the tests run the scripts as written (`OpsScripts`) |
+| 2026-12-08 | Build sandbox | W5.4: image build, `docker compose up`, then the README's steps as written: `ops/new-tenant.sql` through `psql -v`, an account, the same deposit twice, a second key, the first one revoked | the script printed a tenant, its funding account and a 67-character key; 201, then 201 with `Idempotent-Replay: true`; balance 100,000. No key and the old `X-Tenant-Id` header: 401. After the revoke: the old key 401, the new one 200. The key never appeared in the app's log |
 
 ## This step
 
-Done:      Webhooks. `WebhookConsumer` reads the events topic; `EventIntake` records each batch in one transaction:
-           each `event_id` once in `processed_events`, and one delivery per active endpoint of the tenant; only then
-           are the Kafka offsets committed (auto-commit off). `DeliveryDispatcher` claims due deliveries with a 30 s
-           lease, POSTs them outside any transaction (signed `X-Ledger-Signature`, `X-Ledger-Event-Id`, no redirects,
-           10 s), and records each result if its attempt count is unchanged: `DELIVERED`, or retried after 1 s, 5 s,
-           30 s, 2 min, 10 min, 1 h, then every 6 h, `DEAD` after the 10th failure. URLs must resolve to public
-           addresses, checked at registration and before every attempt. `POST /v1/webhook-endpoints` (no key; one
-           endpoint per URL, V4) and `GET /v1/webhook-deliveries`. DECISIONS L-D-22 and L-D-23.
-Next:      W5.4: API keys instead of the `X-Tenant-Id` header, and the admin scripts that create a tenant and its key.
+Done:      API keys replace the temporary `X-Tenant-Id` header. `ApiKeyInterceptor` hashes the
+           `Authorization: Bearer` key with SHA-256 and looks it up in `api_keys`, skipping revoked keys; a missing,
+           malformed, unknown or revoked key is the same `401`. Keys are `lc_` and 64 hex digits (244 random bits),
+           made and shown once by admin scripts that run as the database owner: `ops/new-tenant.sql` (tenant, FUNDING
+           account, first key), `ops/new-api-key.sql`, `ops/revoke-api-key.sql`; `ops/dev-tenant.sql` is gone. The
+           database keeps the hash and the first 8 characters, never the key. The tests run the scripts as written.
+           DECISIONS L-D-24.
+Next:      W5.5: the crash test: kill the app with `SIGKILL` while transfers run, retry every request whose answer
+           was lost, and check the ledger.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
            crash variant, webhooks on TaskRelay). The k6 scripts stay, because the benchmark table needs them.
-           Webhook endpoints can't be listed, changed or rotated through the API (design.md section 6).
+           Webhook endpoints can't be listed, changed or rotated through the API (design.md section 6). API keys
+           have no expiry or scopes.

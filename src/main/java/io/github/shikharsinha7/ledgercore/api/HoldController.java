@@ -31,7 +31,7 @@ public class HoldController {
     }
 
     @PostMapping(path = "/v1/holds", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<String> authorize(@RequestAttribute(TenantInterceptor.TENANT) UUID tenantId,
+    public ResponseEntity<String> authorize(@RequestAttribute(ApiKeyInterceptor.TENANT) UUID tenantId,
                                             @RequestHeader(name = TransferResponses.IDEMPOTENCY_KEY, required = false)
                                             String idempotencyKey,
                                             @RequestBody(required = false) String body) {
@@ -41,7 +41,7 @@ public class HoldController {
     }
 
     @PostMapping(path = "/v1/holds/{id}/capture", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<String> capture(@RequestAttribute(TenantInterceptor.TENANT) UUID tenantId,
+    public ResponseEntity<String> capture(@RequestAttribute(ApiKeyInterceptor.TENANT) UUID tenantId,
                                           @RequestHeader(name = TransferResponses.IDEMPOTENCY_KEY, required = false)
                                           String idempotencyKey,
                                           @PathVariable UUID id,
@@ -53,7 +53,7 @@ public class HoldController {
 
     /** No body is needed. One may be sent, but it must be an empty JSON object: there's nothing to say. */
     @PostMapping("/v1/holds/{id}/void")
-    public ResponseEntity<String> voidHold(@RequestAttribute(TenantInterceptor.TENANT) UUID tenantId,
+    public ResponseEntity<String> voidHold(@RequestAttribute(ApiKeyInterceptor.TENANT) UUID tenantId,
                                            @RequestHeader(name = TransferResponses.IDEMPOTENCY_KEY, required = false)
                                            String idempotencyKey,
                                            @PathVariable UUID id,

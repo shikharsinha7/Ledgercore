@@ -35,7 +35,7 @@ public class AccountController {
     }
 
     @PostMapping(path = "/v1/accounts", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<AccountView> create(@RequestAttribute(TenantInterceptor.TENANT) UUID tenantId,
+    public ResponseEntity<AccountView> create(@RequestAttribute(ApiKeyInterceptor.TENANT) UUID tenantId,
                                               @RequestBody(required = false) String body) {
         CreateAccountRequest request = CreateAccountRequest.parse(body);
 
@@ -50,7 +50,7 @@ public class AccountController {
     }
 
     @GetMapping("/v1/accounts/{id}")
-    public AccountView get(@RequestAttribute(TenantInterceptor.TENANT) UUID tenantId, @PathVariable long id) {
+    public AccountView get(@RequestAttribute(ApiKeyInterceptor.TENANT) UUID tenantId, @PathVariable long id) {
         return accounts.find(tenantId, id)
                 .map(AccountView::of)
                 .orElseThrow(() -> new ApiException(ACCOUNT_NOT_FOUND, "account " + id + " was not found"));

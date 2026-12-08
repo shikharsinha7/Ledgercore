@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * {@code POST /v1/transfers}: move money between two of the tenant's accounts.
  *
- * <p>Checks, in this order: the tenant ({@link TenantInterceptor}, before this runs), the {@code Idempotency-Key} header,
+ * <p>Checks, in this order: the tenant ({@link ApiKeyInterceptor}, before this runs), the {@code Idempotency-Key} header,
  * the body ({@link TransferRequest}). Any of those failing is a {@code 400} that touches nothing. Then the
  * {@link TransferService} does the rest, and {@link TransferResponses} turns its result into the response.
  */
@@ -30,7 +30,7 @@ public class TransferController {
     }
 
     @PostMapping(path = "/v1/transfers", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<String> transfer(@RequestAttribute(TenantInterceptor.TENANT) UUID tenantId,
+    public ResponseEntity<String> transfer(@RequestAttribute(ApiKeyInterceptor.TENANT) UUID tenantId,
                                            @RequestHeader(name = TransferResponses.IDEMPOTENCY_KEY, required = false)
                                            String idempotencyKey,
                                            @RequestBody(required = false) String body) {
