@@ -27,6 +27,11 @@ public final class Db {
         return new Db(appDataSource);
     }
 
+    /** Connects with these credentials, outside any container the tests started (the crash test's Compose stack). */
+    public static Db connect(String url, String user, String password) {
+        return new Db(new DriverManagerDataSource(url, user, password));
+    }
+
     /** Connects as ledger_owner, the role that owns the schema. For test setup, and for what only the owner may do. */
     public static Db asOwner(PostgreSQLContainer postgres) {
         return new Db(new DriverManagerDataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword()));

@@ -517,11 +517,15 @@ account, never by setting `balance_minor`. Once `V2__roles.sql` exists, the serv
    | `NoIdempotencyStrategy` | Double charge on retry | Only the duplicate-posting check: conservation of money cannot see a double charge |
    | `NoOutboxStrategy` | Missing events | `recon_outbox` |
 
-7. **Crash test** (outside the JVM under test, against the Compose stack). Fire transfers with unique keys, kill the
-   app with `SIGKILL` 3 to 5 times at random moments and restart it, then retry every request whose outcome was
-   unknown with its original key until each gets a definite answer. Afterwards: every acknowledged request is in the
-   journal exactly once, no key has two transactions, the customer total is unchanged, no balance is negative, every
-   reconciliation query is empty, and (once Kafka is healthy) no unpublished outbox row is older than a minute.
+7. **Crash test** (`chaos/CrashTest`, outside the JVM under test, against the Compose stack with Kafka; skipped unless
+   `-Dchaos=true`; the nightly workflow runs it). A tenant from `ops/new-tenant.sql` and 20 funded customers; 16
+   clients send transfers with unique keys (also written into the description, so the journal can be searched by
+   key); the app's container is killed with `SIGKILL` 4 times at random moments and started again; then every request
+   whose answer was lost (no answer, 503, 409 in flight) is sent again with its key and body until it gets a definite
+   one. Afterwards: every request has a definite answer; every 201 is exactly the one transaction it names and every
+   refusal posted nothing; no transfer exists that no client sent; the customer total is unchanged and nobody is below
+   zero; reconciliation over the whole ledger is CLEAN; and once Kafka has caught up, every event of the tenant is
+   published and recorded by the webhook consumer exactly once.
 
 ## 9. Open questions
 

@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerConfig;
@@ -64,6 +65,24 @@ class KafkaEventSinkTest {
                 .containsEntry(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true)
                 .containsEntry(ProducerConfig.LINGER_MS_CONFIG, 5)
                 .containsEntry(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 10_000);
+    }
+
+    /**
+     * Kafka refuses one record of the batch (here: bigger than the topic allows). The whole batch must fail, so the
+     * publisher marks none of it; returning normally would mark an event published that Kafka never stored.
+     */
+    @Test
+    void aRecordKafkaRefusesFailsTheWholeBatch() throws Exception {
+        try (Admin admin = Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, Kafka.bootstrapServers()))) {
+            admin.createTopics(List.of(new NewTopic(topic, 3, (short) 1)
+                    .configs(Map.of("max.message.bytes", "1000")))).all().get();
+        }
+        OutboxEvent small = event(1, "small");
+        OutboxEvent big = new OutboxEvent(2, UUID.randomUUID(), UUID.randomUUID(), "transaction", "big",
+                "transaction.posted", "{\"padding\":\"" + "x".repeat(5_000) + "\"}");
+
+        assertThatThrownBy(() -> sink.send(List.of(small, big))).isInstanceOf(EventSink.SendFailed.class)
+                .hasMessageContaining("RecordTooLarge");
     }
 
     /** No broker at that name: the batch fails at once, and the app (which made the sink) wasn't stopped by it. */

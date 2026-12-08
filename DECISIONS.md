@@ -32,8 +32,13 @@ duplicate that arrives while the original runs waits on the key's primary key an
 load and checks every key's answers (`InvariantSuiteTest`).
 B is needed when the work isn't inside this database, for example a call to an external payment network: then the
 key must be committed before the call. LedgerCore has no such call.
-Evidence still to collect: the crash test (week 5): `kill -9` mid-run, retry every request whose outcome is unknown,
-and every key must have at most one transaction.
+The crash test is the evidence for "no state left behind" (`CrashTest`, run against the Compose stack): the app is
+killed with `SIGKILL` four times while 16 clients send transfers, every request whose answer was lost is sent again
+with its key, and every key ends with at most one transaction, the one its 201 names. Requests that had committed
+before the kill came back as replays; the rest ran fresh.
+In the sandbox run (not a benchmark): 4,879 requests, 2,128 without an answer the first time; sent again with their
+keys, 5 were replays and 2,123 ran fresh; every check held. An app whose key check was broken on purpose (every
+request a new key) failed the same test on its first doubled transfer.
 Revisit if: a transfer ever has to call something outside PostgreSQL.
 
 ## L-D-3  An account's `version` doubles as its entry sequence           (recorded 2026-12-07)

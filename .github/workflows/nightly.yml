@@ -1,6 +1,6 @@
 name: nightly-invariants
 
-# The randomized invariant suite at 20 times its CI size. Also started by hand with "Run workflow".
+# The randomized invariant suite at 20 times its CI size, and the crash test. Also started by hand with "Run workflow".
 on:
   schedule:
     - cron: "30 20 * * *"   # 02:00 IST
@@ -30,5 +30,31 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: nightly-surefire-reports
+          path: target/surefire-reports
+          if-no-files-found: ignore
+
+  crash-test:
+    # The app killed with SIGKILL while transfers run (chaos/CrashTest), against the whole Compose stack.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+      - name: Start PostgreSQL, Kafka and the app
+        run: docker compose --profile events up -d --build
+      - name: Crash test
+        run: ./mvnw -B -ntp test -Dtest=CrashTest -Dchaos=true -Dsurefire.failIfNoSpecifiedTests=false
+      - name: The app's log, if it failed
+        if: failure()
+        run: docker compose logs app --tail 400
+      - name: Keep test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: crash-test-reports
           path: target/surefire-reports
           if-no-files-found: ignore

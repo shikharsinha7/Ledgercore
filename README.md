@@ -15,8 +15,9 @@ reconciliation job that checks every cached number against the journal and names
 outbox publisher, one running instance at a time (chosen by a PostgreSQL advisory lock), sending every event to Kafka
 and marking it sent only once Kafka has acknowledged it (with Kafka down, events wait in the outbox); and webhooks: a
 consumer that handles each event exactly once however many copies Kafka delivers, and signed deliveries to tenants'
-URLs, retried with growing waits and given up after 10 failures; and API keys, stored only as SHA-256 hashes. Next: the
-crash test.
+URLs, retried with growing waits and given up after 10 failures; API keys, stored only as SHA-256 hashes; and a crash
+test that kills the app with `SIGKILL` again and again while transfers run, then finds the ledger exactly right. Next:
+metrics, the benchmark, and the demo (week 6).
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
@@ -172,6 +173,14 @@ will differ), or to make a run bigger:
 
 A nightly workflow runs it at 200,000 requests per run.
 
+The crash test kills the app with `SIGKILL` while transfers run, then checks the ledger (it's skipped in a normal
+build). Against a running stack:
+
+```
+docker compose --profile events up -d --build
+./mvnw test -Dtest=CrashTest -Dchaos=true
+```
+
 ## Failure modes
 
 What can go wrong, what LedgerCore does about it, and the test for each: [docs/failure-modes.md](docs/failure-modes.md).
@@ -244,7 +253,6 @@ docs/             design, invariants, failure modes, status
 
 ## Limitations and what's next
 
-- Week 5, still to come: a crash test that kills the app with `SIGKILL` mid-run.
 - Webhook endpoints can't be listed, changed, rotated or deleted through the API in v1. URLs are checked against
   internal addresses at registration and before each attempt, but a name that changes what it resolves to between the
   check and the connection (DNS rebinding) isn't stopped; production would send deliveries through an egress proxy.

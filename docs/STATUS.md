@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W5.4 (API keys)   Last updated: 2026-12-08
+Project: LedgerCore   Step: W5.5 (crash test); week 5 done   Last updated: 2026-12-08
 
 ## Checkpoint gates
 
@@ -9,7 +9,7 @@ Project: LedgerCore   Step: W5.4 (API keys)   Last updated: 2026-12-08
 - [x] Core path implemented (code written with Claude; reviewed and committed by me)
 - [x] Invariant suite green on CI (runs #14 to #17, W3.1 to W3.4)
 - [x] Mutation checks: 5 of 5 mutants killed by the suite, each for the predicted reason (`MutantSuiteTest`, green on CI run #16)
-- [ ] Crash test (`kill -9`) green
+- [x] Crash test (`kill -9`) green (build sandbox, 8 Dec; nightly from now on; my laptop run is due at v1.0)
 - [ ] Benchmark table filled with my own laptop runs (date, config)
 - [ ] README + diagram + failure table + DECISIONS.md + SCALING.md
 - [ ] 60-second demo clip
@@ -46,8 +46,8 @@ Project: LedgerCore   Step: W5.4 (API keys)   Last updated: 2026-12-08
 | W5.2 | `feat(events): publish to Kafka with acks=all and idempotent producer` | done |
 | W5.3 | `feat(webhooks): consumer dedupe, signed deliveries, backoff and DEAD state` | done |
 | W5.4 | `feat(auth): API-key authentication with tenant scoping` | done |
-| W5.5 | `test(chaos): kill -9 mid-run, retry unknown requests, assert invariants` | next |
-| W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | |
+| W5.5 | `test(chaos): kill -9 mid-run, retry unknown requests, assert invariants` | done |
+| W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | next |
 
 ## Checks run
 
@@ -132,20 +132,24 @@ Project: LedgerCore   Step: W5.4 (API keys)   Last updated: 2026-12-08
 | 2026-12-08 | Build sandbox | W5.4: `./mvnw verify` in a clean folder with an empty Maven cache | 465 tests green |
 | 2026-12-08 | Build sandbox | W5.4: 9 mutants (revoked keys still working; the interceptor not registered; any scheme accepted; a different hash; `new-tenant.sql` storing a different key than it prints, or a funding account that can't go negative; `revoke-api-key.sql` ignoring the tenant; `new-api-key.sql` keying the wrong tenant; no length cap) | 8 of 9 caught. The survivor was predicted: an over-long key isn't in the table either, so it gets the same 401; the cap only saves a lookup. The scripts' mutants were caught because the tests run the scripts as written (`OpsScripts`) |
 | 2026-12-08 | Build sandbox | W5.4: image build, `docker compose up`, then the README's steps as written: `ops/new-tenant.sql` through `psql -v`, an account, the same deposit twice, a second key, the first one revoked | the script printed a tenant, its funding account and a 67-character key; 201, then 201 with `Idempotent-Replay: true`; balance 100,000. No key and the old `X-Tenant-Id` header: 401. After the revoke: the old key 401, the new one 200. The key never appeared in the app's log |
+| 2026-12-08 | Build sandbox | Week 5: all 58 week-5 code mutants again on the final W5.5 code | 51 of 58 caught; the 7 survivors are the 7 explained at their steps (claim without `ORDER BY id`; no `idle_session_timeout`; the Kafka producer kept after a failure; deliveries without `ON CONFLICT`; an ordinary string comparison in `Signer.verify`; the dispatch schedule's catch; no API-key length cap). Two Kafka mutants no longer compiled after W5.3 moved topic creation into `KafkaTopic` and were rewritten. One of them, a refused record's acknowledgement ignored, then survived: the only failing acknowledgements the tests produced were timeouts, and the sink's own 10 s deadline fired first. A record Kafka refuses (a broker error, not a timeout) would have been ignored and its event marked published. `KafkaEventSinkTest.aRecordKafkaRefusesFailsTheWholeBatch` now sends a record bigger than the topic allows; the batch fails, and the mutant fails it |
+| 2026-12-08 | Build sandbox | W5.5: `./mvnw verify` in a clean folder with an empty Maven cache, with that test | 466 tests green, 1 skipped (`CrashTest`, which needs the Compose stack and `-Dchaos=true`) |
+| 2026-12-08 | Build sandbox | W5.5: `CrashTest` against `docker compose --profile events` (the W5.4 image), 4 kills | green in 103 s. Sandbox, not a benchmark: 4,879 transfer requests from 16 clients; 2,128 got no answer the first time (cut off, or sent while the app was down); sent again with their keys, 5 came back as replays (they had committed before the kill) and 2,123 ran fresh. Every 201 is exactly one transaction, no key has two, the customer total is unchanged, reconciliation `CLEAN`, all 4,899 events published and recorded by the consumer once |
+| 2026-12-08 | Build sandbox | W5.5: the crash test seen failing: the app rebuilt with its key check broken (every request treated as a new key), then the same test | red, as it should be: "a 201 is exactly the one transaction it names" failed for a key with two transactions, a transfer that had committed before a kill and was posted again on the retry |
+| 2026-12-08 | Build sandbox | W5.5: the harness's first version | green, but its numbers were wrong to quote: clients that got no answer retried at once, and with the app down 144,449 requests piled up, nearly all of which never reached it. Behind Compose a stopped app's port stays open (Docker's proxy holds it), so "refused" and "cut off" look the same to the client. Clients now pause 200 ms after any missing answer, and the report says "no answer" for both; only a replay proves a request had committed |
 
 ## This step
 
-Done:      API keys replace the temporary `X-Tenant-Id` header. `ApiKeyInterceptor` hashes the
-           `Authorization: Bearer` key with SHA-256 and looks it up in `api_keys`, skipping revoked keys; a missing,
-           malformed, unknown or revoked key is the same `401`. Keys are `lc_` and 64 hex digits (244 random bits),
-           made and shown once by admin scripts that run as the database owner: `ops/new-tenant.sql` (tenant, FUNDING
-           account, first key), `ops/new-api-key.sql`, `ops/revoke-api-key.sql`; `ops/dev-tenant.sql` is gone. The
-           database keeps the hash and the first 8 characters, never the key. The tests run the scripts as written.
-           DECISIONS L-D-24.
-Next:      W5.5: the crash test: kill the app with `SIGKILL` while transfers run, retry every request whose answer
-           was lost, and check the ledger.
+Done:      The crash test (`chaos/CrashTest`): against the Compose stack with Kafka, 16 clients send transfers while
+           the app's container is killed with `SIGKILL` 4 times; every request whose answer was lost is sent again
+           with its key; then the ledger is checked (every 201 exactly one transaction, no key twice, totals
+           unchanged, nobody below zero, reconciliation CLEAN, every event published and consumed once). Skipped in a
+           normal build (`-Dchaos=true` runs it); the nightly workflow starts the stack and runs it. Week 5 is done:
+           outbox publisher, Kafka, webhooks, API keys, crash test.
+Next:      Week 6: metrics and a Grafana dashboard, the k6 benchmark, README and SCALING.md, the demo clip; tag v1.0.
+           Decide the SERIALIZABLE sequential-scan question (design.md section 7) before benchmarking.
 Blocked:   Nothing.
-Not run yet: CI for this commit.
+Not run yet: CI for this commit, and the nightly crash-test job (its first run comes with the next nightly).
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
            crash variant, webhooks on TaskRelay). The k6 scripts stay, because the benchmark table needs them.
            Webhook endpoints can't be listed, changed or rotated through the API (design.md section 6). API keys
