@@ -17,6 +17,8 @@ public class OutboxRepository {
     public static final String HOLD_AUTHORIZED = "hold.authorized";
     /** A hold was released without being charged. */
     public static final String HOLD_VOIDED = "hold.voided";
+    /** A hold passed its deadline and the sweeper released it. */
+    public static final String HOLD_EXPIRED = "hold.expired";
 
     private final JdbcClient jdbc;
 

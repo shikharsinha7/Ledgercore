@@ -15,10 +15,16 @@ import io.github.shikharsinha7.ledgercore.posting.PostingResult.Replayed;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Succeeded;
 import io.github.shikharsinha7.ledgercore.posting.TransferService;
 import io.github.shikharsinha7.ledgercore.support.Db;
+import io.github.shikharsinha7.ledgercore.support.HeldLock;
 import io.github.shikharsinha7.ledgercore.support.LedgerChecks;
 import io.github.shikharsinha7.ledgercore.support.LedgerFixtures;
+import io.github.shikharsinha7.ledgercore.support.LockWaits;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -172,6 +178,32 @@ class HoldCaptureTest {
         assertThat(code(result)).isEqualTo(ErrorCode.HOLD_EXPIRED);
         assertThat(holdColumn("status", hold)).isEqualTo("ACTIVE");
         assertThat(account("held_minor", alice)).isEqualTo(600);
+        assertThat(account("balance_minor", bob)).isZero();
+        assertThat(checks.inconsistencies(tenant)).isEmpty();
+    }
+
+    /**
+     * Rule 6 of the plan (section 2.7.1), for capture: the capture's transaction begins while the hold is valid, then
+     * waits for the destination's lock until after the deadline. The flip judges the deadline by the time it runs, so
+     * the answer is {@code HOLD_EXPIRED}. Judged by the transaction's start ({@code now()}), the expired hold would be
+     * charged.
+     */
+    @Test
+    void aCaptureThatWaitsPastTheDeadlineIsRefused() throws Exception {
+        UUID hold = authorized(600);
+        owner.jdbc().sql("UPDATE holds SET expires_at = clock_timestamp() + interval '400 milliseconds' WHERE id = :id")
+                .param("id", hold).update();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (HeldLock lockOnBob = HeldLock.onAccount(postgres, bob)) {
+            Future<PostingResult> capture = executor.submit(() -> holds.capture(capture(tenant, hold, bob)));
+            LockWaits.awaitAppBlockedOn(owner, "FOR UPDATE");
+            Thread.sleep(600);   // the deadline passes while the capture waits
+            lockOnBob.close();
+
+            assertThat(code(capture.get(5, TimeUnit.SECONDS))).isEqualTo(ErrorCode.HOLD_EXPIRED);
+        } finally {
+            executor.shutdownNow();
+        }
         assertThat(account("balance_minor", bob)).isZero();
         assertThat(checks.inconsistencies(tenant)).isEmpty();
     }

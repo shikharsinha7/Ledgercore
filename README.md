@@ -9,8 +9,9 @@ concurrently, or interrupted by a crash in the middle of a write.
 locks, journal entries, an outbox event, idempotency keys with replay, and retries, under three concurrency strategies
 (row locks, version checks, SERIALIZABLE). Randomized concurrent runs, with retries and reused keys mixed in, check
 every invariant and every answer under each strategy, and five deliberately broken strategies each fail them, for the
-reason predicted. Week 4 is under way: holds can be authorized, captured (all or part) and voided; expiry,
-reversals and reconciliation are next.
+reason predicted. Week 4 is under way: holds can be authorized, captured (all or part), voided or left to
+expire, and capture, void and expiry racing for one hold have exactly one winner. Reversals and reconciliation are
+next.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
@@ -68,7 +69,7 @@ In short:
 - Every posting writes exactly one outbox event, in the same transaction.
 
 And what it doesn't: a client that retries with a *new* key has sent a new request, and it runs. There is no
-currency conversion, and no hold expiry, reversals or reconciliation yet (week 4). The full list is at the end of
+currency conversion, and no reversals or reconciliation yet (week 4). The full list is at the end of
 [docs/invariants.md](docs/invariants.md).
 
 ## Run it
@@ -154,7 +155,7 @@ notes (what breaks first at 10x and 100x) come in week 6.
 | `POST /v1/accounts` | Creates a customer account (`currency`, optional `external_ref`) |
 | `GET /v1/accounts/{id}` | Balance, held and available money |
 | `POST /v1/transfers` | Moves money; needs an `Idempotency-Key` header |
-| `POST /v1/holds` | Reserves money on an account until the hold is captured or voided; needs an `Idempotency-Key` |
+| `POST /v1/holds` | Reserves money on an account until the hold is captured, voided or expires (1 minute to 7 days); needs an `Idempotency-Key` |
 | `POST /v1/holds/{id}/capture` | Charges a hold, all of it or part, into another account; needs an `Idempotency-Key` |
 | `POST /v1/holds/{id}/void` | Releases a hold without charging it; needs an `Idempotency-Key` |
 
@@ -168,7 +169,7 @@ src/main/java/.../ledgercore/
   api/            HTTP: controllers, request parsing, problem+json errors
   posting/        the transfer: retry loop, the three strategies, rules, repositories, and the key steps every
                   money-moving request shares
-  holds/          reserving money: authorize, capture and void
+  holds/          reserving money: authorize, capture, void, and the expiry sweeper
   idempotency/    claiming keys and storing answers
   outbox/         the transaction.posted event
   config/, domain/

@@ -356,6 +356,15 @@ written. When the flip updates nothing, the hold is read again under the account
 (`409 HOLD_NOT_ACTIVE`) or past its deadline (`409 HOLD_EXPIRED`). Every path that ends a hold locks its account
 first, so that second read can't be overtaken.
 
+**The expiry sweeper** (`ExpirySweeper`, run by `ExpirySweepSchedule` every `ledger.holds.sweep-interval`, default 5 s,
+each pass starting that long after the last one ended) reads up to `ledger.holds.sweep-batch` (100) ACTIVE holds past
+their deadline, oldest first, without locking them: locking hold rows there would lock a hold before its account.
+Each one then gets its own transaction that does what a void does, with the deadline in the flip
+(`expires_at <= clock_timestamp()`). A hold that fails (its account stays locked past `lock_timeout`) is logged and
+left for the next pass. Every running app sweeps; two sweepers on one hold are as safe as a capture racing a void.
+The sweeper is not needed for correctness: capture refuses a hold past its deadline by itself, so a late sweep only
+delays the release. `ledger.holds.sweep=false` switches the schedule off, which the tests do.
+
 **Reversals.** A new `REVERSAL` transaction whose entries negate the original's, on the same accounts.
 `ON CONFLICT (reverses_transaction_id) DO NOTHING RETURNING id` returns no row for a second reversal, and the service
 stores `409 ALREADY_REVERSED`. A reversal can fail with `INSUFFICIENT_FUNDS` if the receiver has already spent the

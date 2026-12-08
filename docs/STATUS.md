@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W4.2 (holds: capture)   Last updated: 2026-12-07
+Project: LedgerCore   Step: W4.3 (holds: expiry sweeper and race test)   Last updated: 2026-12-07
 
 ## Checkpoint gates
 
@@ -39,8 +39,8 @@ Project: LedgerCore   Step: W4.2 (holds: capture)   Last updated: 2026-12-07
 | W3.4 | `docs: first DECISIONS entries and README skeleton`, then tag `v0.1-core` | done (the tag is mine to push) |
 | W4.1 | `feat(holds): authorize and void with conditional status transitions` | done |
 | W4.2 | `feat(holds): capture (full or partial) with account-first lock order` | done |
-| W4.3 | `feat(holds): expiry sweeper and capture-void-expire race test` | next |
-| W4.4 | `feat(reversal): compensating transactions, one per original` | |
+| W4.3 | `feat(holds): expiry sweeper and capture-void-expire race test` | done |
+| W4.4 | `feat(reversal): compensating transactions, one per original` | next |
 | W4.5 | `feat(reconcile): snapshot-isolated reconciliation job with exception records` | |
 | W5 | outbox, Kafka, webhooks, API-key auth, crash test | |
 | W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | |
@@ -98,16 +98,19 @@ Project: LedgerCore   Step: W4.2 (holds: capture)   Last updated: 2026-12-07
 | 2026-12-07 | Build sandbox | W4.1: 16 code mutants (OPTIMISTIC's funds guard; authorize: no funds check, balance instead of available, `held_minor` not raised, `version` bumped, inactive account allowed, no event; void: flip without `status = 'ACTIVE'`, hold read without the tenant, no release; void with a body, expiry range, void hash without the hold id; key steps: claim timeout not converted, refusal not stored, success not stored) | 16 of 16 caught. OPTIMISTIC's funds guard, which survived every run in weeks 2 and 3, now fails `OptimisticStrategyTest.aHoldAuthorizedBetweenTheReadAndTheWriteIsCaughtByTheFundsGuard`, and only that test, with the predicted `accounts_no_overdraft` CHECK violation |
 | 2026-12-07 | Build sandbox | W4.2: `./mvnw verify` in a clean folder with an empty Maven cache | 337 tests green |
 | 2026-12-07 | Build sandbox | W4.2: 18 code mutants (release and debit as two statements, debit first; capture flip without its deadline, without `status = 'ACTIVE'`; requested amount ignored; partial capture releasing only what it charged; each capture rule removed: amount, same account, ACTIVE, currency; accounts locked in request order; `hold_read` locking the hold; void not locking the account first; capture not linked to its hold; no event; an expired hold answered `HOLD_NOT_ACTIVE`; the API dropping the amount; the hash ignoring it; the L-INV-10 query's amount half removed) | 18 of 18 caught. Debit-then-release failed four capture tests, not only the one written for it: any capture larger than what was available outside the hold breaks the CHECK |
+| 2026-12-07 | Build sandbox | W4.3: `HoldRaceTest` 5 times (150 rounds each, a new seed each run) | the race had exactly one winner every round in all 5. The first run was red anyway: its setup funded Alice with a fixture posting, which writes no outbox event, and the invariant check reported it (L-INV-11). With the setup funding through the service, green 4 times out of 4. Sandbox, not a benchmark: of 150 rounds, capture won 21 to 29, expiry 34 to 51, void 73 to 91 |
+| 2026-12-07 | Build sandbox | W4.3: `./mvnw verify` in a clean folder with an empty Maven cache | 347 tests green |
+| 2026-12-07 | Build sandbox | W4.3: 12 code mutants (expiry flip and capture flip judging the deadline with `now()`; expiry flip without its deadline, without `status = 'ACTIVE'`; no release; account not locked first; one failure ending the pass; no `hold.expired` event; candidates without the deadline; the schedule off unless asked; the void flip and the capture flip without `status = 'ACTIVE'`, against `HoldRaceTest` alone) | 11 of 12 caught. Both `now()` mutants failed exactly the two tests written for them, and `HoldRaceTest` alone caught both race mutants: the second flip went through, its release took `held_minor` below zero, and the `held_minor >= 0` CHECK refused it (a backstop that works here because each round has one active hold). The survivor was expected: without the deadline the candidate query returns every ACTIVE hold, the flip still refuses those not due, so only the work per pass changes |
 
 ## This step
 
-Done:      Holds can be captured (`POST /v1/holds/{id}/capture`), all or part, into another of the tenant's accounts.
-           The hold is read without a lock to learn its account, both accounts are locked lowest id first, every rule
-           is checked, and only then does a conditional update flip the hold (still ACTIVE, still before its deadline
-           by `clock_timestamp()`). One statement releases the whole hold and debits the captured amount, so the
-           no-overdraft CHECK never sees a half-way state. The answer is the `HOLD_CAPTURE` transaction, linked to its
-           hold. `HoldLockOrderTest` shows capture and void lock accounts before the hold row.
-Next:      W4.3: the expiry sweeper, and capture, void and expiry racing for one hold.
+Done:      Holds expire. `ExpirySweeper` finds ACTIVE holds past their deadline with a plain read, then expires each
+           in its own transaction the way a void works (account locked first, conditional flip, release only if the
+           flip returned the hold); `ExpirySweepSchedule` runs a pass every 5 s, and is off in the tests. Capture,
+           void and expiry race for one hold in `HoldRaceTest`: 150 rounds with random delays around the deadline,
+           exactly one winner every round, each of the three winning some rounds. Two tests make a lock wait cross a
+           hold's deadline, so judging it with `now()` instead of `clock_timestamp()` would fail them.
+Next:      W4.4: reversals, one per original.
 Blocked:   Nothing.
 Not run yet: CI for this commit, and the nightly workflow. Tag `v0.1-core` on the W3.4 commit (CI #17 is green): mine
            to push.

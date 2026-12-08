@@ -4,6 +4,7 @@ import io.github.shikharsinha7.ledgercore.posting.AccountRepository.BalanceChang
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.RowMapper;
@@ -128,6 +129,46 @@ public class HoldRepository {
         return jdbc.sql("""
                         UPDATE holds SET status = 'VOIDED', resolved_at = clock_timestamp()
                         WHERE id = :id AND status = 'ACTIVE'
+                        RETURNING\s""" + COLUMNS)
+                .param("id", holdId)
+                .query(HOLD)
+                .optional();
+    }
+
+    /**
+     * {@code hold_expiry_candidates}: ACTIVE holds past their deadline, oldest deadline first, read without a lock.
+     * The partial index {@code holds_expiry_idx} covers exactly these rows. Each one is judged again by
+     * {@link #expireIfDue}, under its account's lock.
+     */
+    public List<ExpiryCandidate> expiryCandidates(int limit) {
+        return jdbc.sql("""
+                        SELECT id, tenant_id, account_id FROM holds
+                        WHERE status = 'ACTIVE' AND expires_at <= clock_timestamp()
+                        ORDER BY expires_at LIMIT :limit
+                        """)
+                .param("limit", limit)
+                .query(ExpiryCandidate.class)
+                .list();
+    }
+
+    /** One hold's tenant and account, read without a lock, for expiring it. */
+    public Optional<ExpiryCandidate> findForExpiry(UUID holdId) {
+        return jdbc.sql("SELECT id, tenant_id, account_id FROM holds WHERE id = :id")
+                .param("id", holdId)
+                .query(ExpiryCandidate.class)
+                .optional();
+    }
+
+    /**
+     * {@code hold_resolve_flip} for an expiry: ACTIVE becomes EXPIRED, only if it's still ACTIVE and its deadline has
+     * really passed by {@code clock_timestamp()}, the moment this statement runs. With {@code now()}, a sweep whose
+     * transaction began before the deadline and then waited for the account lock would compare against a stale time
+     * and find nothing due.
+     */
+    public Optional<HoldRow> expireIfDue(UUID holdId) {
+        return jdbc.sql("""
+                        UPDATE holds SET status = 'EXPIRED', resolved_at = clock_timestamp()
+                        WHERE id = :id AND status = 'ACTIVE' AND expires_at <= clock_timestamp()
                         RETURNING\s""" + COLUMNS)
                 .param("id", holdId)
                 .query(HOLD)

@@ -38,3 +38,9 @@ ledger:
   # How transfers handle concurrency: PESSIMISTIC (lock, then write), OPTIMISTIC (write only if unchanged, retry on
   # conflict) or SERIALIZABLE (let PostgreSQL detect conflicts, retry on 40001). Environment variable: LEDGER_STRATEGY.
   strategy: PESSIMISTIC
+  holds:
+    # The expiry sweeper: every sweep-interval it expires up to sweep-batch ACTIVE holds past their deadline, releasing
+    # the money they reserved. sweep: false switches it off (the tests do, and call it directly).
+    sweep: true
+    sweep-interval: 5s
+    sweep-batch: 100

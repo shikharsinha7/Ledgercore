@@ -25,8 +25,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * Hold requests take their locks in the one order every path uses: accounts lowest id first, the hold row after them.
- * That order is what stops a capture, a void, the sweeper and a transfer from deadlocking with each other.
+ * Hold requests and the expiry sweeper take their locks in the one order every path uses: accounts lowest id first,
+ * the hold row after them. That order is what stops a capture, a void, the sweeper and a transfer from deadlocking
+ * with each other.
  *
  * <p>How the test sees it, as in the transfer's {@code LockOrderTest}: another connection holds the account the
  * request must lock first, the request blocks there, and at that moment everything it should lock later must still be
@@ -37,6 +38,8 @@ class HoldLockOrderTest {
 
     @Autowired
     HoldService holds;
+    @Autowired
+    ExpirySweeper sweeper;
     @Autowired
     PostgreSQLContainer postgres;
 
@@ -92,6 +95,24 @@ class HoldLockOrderTest {
 
             lockOnAccount.close();
             assertThat(voided.get(5, TimeUnit.SECONDS)).isInstanceOf(Succeeded.class);
+        }
+    }
+
+    /** The sweeper too: it locks the hold's account first, and changes the hold only once it has the account. */
+    @Test
+    void theSweeperLocksTheAccountBeforeTheHold() throws Exception {
+        UUID hold = ((Succeeded) holds.authorize(authorize(tenant, higher, 600))).resourceId();
+        owner.jdbc().sql("UPDATE holds SET expires_at = clock_timestamp() - interval '1 second' WHERE id = :id")
+                .param("id", hold).update();
+
+        try (HeldLock lockOnAccount = HeldLock.onAccount(postgres, higher)) {
+            Future<Boolean> expired = executor.submit(() -> sweeper.expire(hold));
+            LockWaits.awaitAppBlockedOn(owner, "FOR UPDATE");
+
+            assertFree("SELECT id FROM holds WHERE id = :id FOR UPDATE NOWAIT", hold, "the hold row is still free");
+
+            lockOnAccount.close();
+            assertThat(expired.get(5, TimeUnit.SECONDS)).isTrue();
         }
     }
 

@@ -16,7 +16,10 @@ import org.springframework.context.annotation.Import;
  */
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        // The expiry sweeper's schedule is off: a hold a test moves past its deadline must stay ACTIVE until the
+        // test acts on it. ExpirySweeperTest calls the sweeper directly; ExpirySweepScheduleTest checks the schedule.
+        properties = "ledger.holds.sweep=false")
 @Import(TestcontainersConfiguration.class)
 public @interface LedgerIntegrationTest {
 }
