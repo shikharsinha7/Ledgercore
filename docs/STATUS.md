@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W4.4 (reversals)   Last updated: 2026-12-07
+Project: LedgerCore   Step: W4.5 (reconciliation); week 4 done   Last updated: 2026-12-07
 
 ## Checkpoint gates
 
@@ -8,7 +8,7 @@ Project: LedgerCore   Step: W4.4 (reversals)   Last updated: 2026-12-07
 - [x] Schema and constraint tests green on CI
 - [x] Core path implemented (code written with Claude; reviewed and committed by me)
 - [x] Invariant suite green on CI (runs #14 to #17, W3.1 to W3.4)
-- [x] Mutation checks: 5 of 5 mutants killed by the suite, each for the predicted reason (`MutantSuiteTest`; build sandbox, CI to confirm)
+- [x] Mutation checks: 5 of 5 mutants killed by the suite, each for the predicted reason (`MutantSuiteTest`, green on CI run #16)
 - [ ] Crash test (`kill -9`) green
 - [ ] Benchmark table filled with my own laptop runs (date, config)
 - [ ] README + diagram + failure table + DECISIONS.md + SCALING.md
@@ -41,8 +41,8 @@ Project: LedgerCore   Step: W4.4 (reversals)   Last updated: 2026-12-07
 | W4.2 | `feat(holds): capture (full or partial) with account-first lock order` | done |
 | W4.3 | `feat(holds): expiry sweeper and capture-void-expire race test` | done |
 | W4.4 | `feat(reversal): compensating transactions, one per original` | done |
-| W4.5 | `feat(reconcile): snapshot-isolated reconciliation job with exception records` | next |
-| W5 | outbox, Kafka, webhooks, API-key auth, crash test | |
+| W4.5 | `feat(reconcile): snapshot-isolated reconciliation job with exception records` | done |
+| W5 | outbox, Kafka, webhooks, API-key auth, crash test | next |
 | W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | |
 
 ## Checks run
@@ -103,16 +103,22 @@ Project: LedgerCore   Step: W4.4 (reversals)   Last updated: 2026-12-07
 | 2026-12-07 | Build sandbox | W4.3: 12 code mutants (expiry flip and capture flip judging the deadline with `now()`; expiry flip without its deadline, without `status = 'ACTIVE'`; no release; account not locked first; one failure ending the pass; no `hold.expired` event; candidates without the deadline; the schedule off unless asked; the void flip and the capture flip without `status = 'ACTIVE'`, against `HoldRaceTest` alone) | 11 of 12 caught. Both `now()` mutants failed exactly the two tests written for them, and `HoldRaceTest` alone caught both race mutants: the second flip went through, its release took `held_minor` below zero, and the `held_minor >= 0` CHECK refused it (a backstop that works here because each round has one active hold). The survivor was expected: without the deadline the candidate query returns every ACTIVE hold, the flip still refuses those not due, so only the work per pass changes |
 | 2026-12-07 | Build sandbox | W4.4: `./mvnw verify` in a clean folder with an empty Maven cache | 367 tests green |
 | 2026-12-07 | Build sandbox | W4.4: 14 code mutants (no look-up for an earlier reversal; no `ON CONFLICT`; a reversal reversible; no funds rule; the funds rule on the wrong side; no ACTIVE rule; the original found without the tenant; lines not negated; no event; the answer's amount; `GET` never showing `reversed`; any body field allowed; the hash ignoring the description; the L-INV-13 query never firing) | 14 of 14 caught. Without the look-up, a second reversal is told `INSUFFICIENT_FUNDS`, because the first one took the money back. Reading that list showed one of my tests didn't test what its name said (its setup gave the receiver money again); it was renamed to what it checks, `aSecondReversalIsRefusedEvenWhenTheReceiverCouldPayAgain`, and passes. `ON CONFLICT` can't be reached through the service (the look-up always comes first), so it has a direct test, which is the one that caught its removal |
+| 2026-12-07 | Build sandbox | W4.5: `./mvnw verify` in a clean folder with an empty Maven cache | 384 tests green (`ReconciliationJobTest` on a second PostgreSQL container of its own) |
+| 2026-12-07 | Build sandbox | W4.5: 17 code mutants (each of the seven checks left out; status always CLEAN; a failed run left RUNNING; accounts not counted; the balance check against available; admin token not checked; an empty token let in with none configured; admin endpoints unguarded; the `account_id` filter ignored; the checks at READ COMMITTED; without READ ONLY) | 15 of 17 caught. The two survivors were predicted: each check is one statement, consistent on its own, so dropping the snapshot or READ ONLY changes nothing a test can see (DECISIONS L-D-11). The `account_id` filter survived at first: run alone, `AdminApiTest`'s database held only one damaged account. The test now damages two and the mutant fails it |
+| 2026-12-07 | Build sandbox | W4.5: image build, `docker compose up`, then by hand with curl: deposit, a hold, a partial capture, a reversal and a second one, a 60 s hold left to expire, reconciliation with and without the admin token | as documented: 201, 201, 201 (balance 800 of 1,000, nothing held), 201 then `409 ALREADY_REVERSED`, the hold `EXPIRED` and `held_minor` back to 0 within 70 s, `401` without the token, `202` then `CLEAN` over 3 accounts; no error in the app log |
+| 2026-12-07 | Build sandbox | W4.5: every relative link in the README, DECISIONS.md and docs, and every `Test.method` they name, checked against the repo | no broken link or missing test |
+| 2026-12-07 | Build sandbox | Week 4: all 77 week-4 code mutants again on the final W4.5 code | 74 of 77 caught; the 3 survivors are the 3 explained at their steps (the sweeper's candidate query without its deadline; reconciliation without its snapshot, and without READ ONLY). Not re-run: the week-1 to week-3 mutants, whose definitions lived in earlier sandboxes; their targets are covered by the same tests, which all pass |
 
 ## This step
 
-Done:      A posted transaction can be reversed (`POST /v1/transactions/{id}/reverse`), once, by a new `REVERSAL`
-           transaction whose entries negate it; `GET /v1/transactions/{id}` shows its entries and whether it has been
-           reversed. Under the original's account locks the service looks for an earlier reversal first, so a second
-           reversal says `409 ALREADY_REVERSED`; then the transfer rules; then the insert, with
-           `ON CONFLICT (reverses_transaction_id) DO NOTHING` as the database's last word. Two keys reversing one
-           transaction at once, 40 rounds: one posts, one is refused, never a database error.
-Next:      W4.5: the reconciliation job.
+Done:      A reconciliation job checks every cached number against the journal: the journal sums to zero per
+           currency; balance, `held_minor` and `version` against what the journal and the holds say; sequences without
+           gaps; `balance_after` chains; one `transaction.posted` event per transaction. All seven checks run in one
+           `REPEATABLE READ READ ONLY` snapshot; findings are stored with both values and never corrected; a run ends
+           `CLEAN`, `DRIFT_FOUND` or `FAILED`. `POST /admin/reconcile` (202) and `GET /admin/reconciliation-runs/{id}`
+           need the admin token. A V3 migration adds the `JOURNAL_UNBALANCED` finding kind. DECISIONS.md has 16
+           entries. Week 4 is complete: holds, reversals and reconciliation.
+Next:      Week 5: the outbox publisher, Kafka, webhooks, API keys, and the `kill -9` crash test.
 Blocked:   Nothing.
 Not run yet: CI for this commit, and the nightly workflow. Tag `v0.1-core` on the W3.4 commit (CI #17 is green): mine
            to push.

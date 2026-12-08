@@ -76,6 +76,17 @@ public final class Db {
         }, false);
     }
 
+    /**
+     * Runs the work in one transaction at this isolation level, written as SQL ("READ COMMITTED",
+     * "REPEATABLE READ READ ONLY"), and always rolls it back. For showing what an isolation level does.
+     */
+    public <T> T rolledBackAt(String isolation, Function<JdbcClient, T> work) {
+        return run(jdbc -> {
+            jdbc.sql("SET TRANSACTION ISOLATION LEVEL " + isolation).update();
+            return work.apply(jdbc);
+        }, false);
+    }
+
     private <T> T run(Function<JdbcClient, T> work, boolean commit) {
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);

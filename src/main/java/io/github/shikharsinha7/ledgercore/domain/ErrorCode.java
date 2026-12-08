@@ -16,7 +16,10 @@ public enum ErrorCode {
     /** {@code amount_minor} is missing, not a whole number, or outside 1 to 10^12. */
     INVALID_AMOUNT(400),
 
-    /** No valid tenant. (Until API keys arrive: a missing, malformed or unknown {@code X-Tenant-Id}.) */
+    /**
+     * No valid tenant (until API keys arrive: a missing, malformed or unknown {@code X-Tenant-Id}), or, on
+     * {@code /admin}, no valid admin token.
+     */
     UNAUTHENTICATED(401),
 
     // ----- business rejections: stored with the key and replayed -----
@@ -27,6 +30,8 @@ public enum ErrorCode {
     HOLD_NOT_FOUND(404),
     /** The transaction doesn't exist, or belongs to another tenant. */
     TRANSACTION_NOT_FOUND(404),
+    /** Admin: no reconciliation run has this id. */
+    RECONCILIATION_RUN_NOT_FOUND(404),
     /** The source account's available money (balance minus held) is less than the amount. */
     INSUFFICIENT_FUNDS(422),
     /** An account's currency differs from the transfer's. LedgerCore never converts currencies. */

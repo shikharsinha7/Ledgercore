@@ -35,6 +35,9 @@ management:
         enabled: true
 
 ledger:
+  # The token /admin endpoints require (Authorization: Bearer <token>). Empty means every admin request is refused.
+  # Environment variable: LEDGER_ADMIN_TOKEN.
+  admin-token: ${LEDGER_ADMIN_TOKEN:}
   # How transfers handle concurrency: PESSIMISTIC (lock, then write), OPTIMISTIC (write only if unchanged, retry on
   # conflict) or SERIALIZABLE (let PostgreSQL detect conflicts, retry on 40001). Environment variable: LEDGER_STRATEGY.
   strategy: PESSIMISTIC

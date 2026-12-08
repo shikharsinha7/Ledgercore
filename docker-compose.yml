@@ -34,6 +34,7 @@ services:
       SPRING_FLYWAY_USER: ledger_owner           # migrations run as the owner, on their own connection
       SPRING_FLYWAY_PASSWORD: ledger_owner_pw
       LEDGER_STRATEGY: PESSIMISTIC               # PESSIMISTIC | OPTIMISTIC | SERIALIZABLE: how transfers handle concurrency
+      LEDGER_ADMIN_TOKEN: dev-admin-token        # for /admin (reconciliation); local use only, change it anywhere else
       JAVA_TOOL_OPTIONS: "-Xmx384m"
     ports: ["8080:8080"]
     mem_limit: 640m

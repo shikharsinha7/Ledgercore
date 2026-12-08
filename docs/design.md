@@ -149,7 +149,8 @@ creates a tenant, its API key and its `FUNDING` account (week 5). `POST /v1/acco
 accounts out of the API is the smaller change and needs no schema change.)
 
 **Admin endpoints** (`/admin/**`) are global, not tenant-scoped, and require `Authorization: Bearer` with the admin
-token from the `LEDGER_ADMIN_TOKEN` environment variable.
+token from the `LEDGER_ADMIN_TOKEN` environment variable (`ledger.admin-token`), compared in constant time. With no
+token configured, every admin request is refused. Anything else is `401 UNAUTHENTICATED`, a tenant's header included.
 
 | Method and path | Purpose | `Idempotency-Key` | Success | Step |
 |---|---|---|---|---|
@@ -223,6 +224,7 @@ meaning changes the hash. Headers other than the key do not count.
 | 400 | `MISSING_IDEMPOTENCY_KEY`, `INVALID_REQUEST`, `INVALID_AMOUNT` | Bad input | no (nothing happened) |
 | 401 | `UNAUTHENTICATED` | Missing, unknown or revoked key | no |
 | 404 | `ACCOUNT_NOT_FOUND`, `TRANSACTION_NOT_FOUND`, `HOLD_NOT_FOUND` | Also returned for another tenant's id | yes, on money endpoints |
+| 404 | `RECONCILIATION_RUN_NOT_FOUND` | Admin: no run with this id | no |
 | 409 | `REQUEST_IN_PROGRESS` | Duplicate still in flight after the wait | no |
 | 409 | `HOLD_NOT_ACTIVE`, `HOLD_EXPIRED`, `ALREADY_REVERSED` | State conflict | yes |
 | 409 | `EXTERNAL_REF_TAKEN` | Account creation: the tenant already has an account with this `external_ref` | no |
@@ -397,10 +399,16 @@ them with `X-Ledger-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + bo
 to private or loopback addresses are refused, redirects are not followed, and timeouts and the response size are
 capped.
 
-**Reconciliation** runs in one `REPEATABLE READ READ ONLY` snapshot, so a posting that commits halfway through cannot
-show up as fake drift. It checks the global sum, balance against journal, held against active holds, sequence gaps,
-`version` against the last sequence, the `balance_after` chain and missing outbox events, and writes one exception
-row per finding.
+**Reconciliation** (`ReconciliationJob`) records a run as RUNNING, then runs every check (`ReconciliationChecks`) in
+one `REPEATABLE READ READ ONLY` transaction, so they all describe one moment and a posting that commits halfway
+through cannot show up as fake drift. It checks that the journal sums to zero per currency, balance against journal,
+held against active holds, sequence gaps, `version` against the last sequence, the `balance_after` chain and missing
+outbox events. A second transaction stores one exception row per finding and ends the run `CLEAN` or `DRIFT_FOUND`;
+a run that can't finish ends `FAILED`. It never corrects anything: drift means something unexplained happened, and a
+correction goes through the journal. `POST /admin/reconcile` starts a run on a background thread (runs queue, one at a
+time) and answers `202` with its id; `GET /admin/reconciliation-runs/{id}` gives the status, counts and up to 1,000
+findings, `?account_id=` narrowing them to one account. A run covers every tenant. V1 had no exception kind for an
+unbalanced journal, so `V3__journal_unbalanced_exception.sql` adds `JOURNAL_UNBALANCED` (DECISIONS L-D-21).
 
 ## 8. Test plan
 

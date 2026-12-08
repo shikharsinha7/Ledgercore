@@ -9,9 +9,10 @@ concurrently, or interrupted by a crash in the middle of a write.
 locks, journal entries, an outbox event, idempotency keys with replay, and retries, under three concurrency strategies
 (row locks, version checks, SERIALIZABLE). Randomized concurrent runs, with retries and reused keys mixed in, check
 every invariant and every answer under each strategy, and five deliberately broken strategies each fail them, for the
-reason predicted. Week 4 is under way: holds can be authorized, captured (all or part), voided or left to
-expire, and capture, void and expiry racing for one hold have exactly one winner. A posted transaction can be
-reversed, once. Reconciliation is next.
+reason predicted. Week 4 added holds (authorized, then captured all or in part, voided, or left to expire; capture,
+void and expiry racing for one hold have exactly one winner), reversals (at most one per transaction), and a
+reconciliation job that checks every cached number against the journal and names what disagrees. Next: the outbox
+publisher, Kafka, webhooks, API keys and the crash test.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
@@ -71,9 +72,9 @@ In short:
 - Every posting writes exactly one outbox event, in the same transaction.
 
 And what it doesn't: a client that retries with a *new* key has sent a new request, and it runs. There is no
-currency conversion, and no reconciliation job yet (week 4). A reversal can't take back money the receiver has
-already spent: it's refused with `INSUFFICIENT_FUNDS`, a business rule (a real system might instead let that account
-go negative and chase the debt). The full list is at the end of
+currency conversion. A reversal can't take back money the receiver has already spent: it's refused with
+`INSUFFICIENT_FUNDS`, a business rule (a real system might instead let that account go negative and chase the debt).
+The full list is at the end of
 [docs/invariants.md](docs/invariants.md).
 
 ## Run it
@@ -107,6 +108,20 @@ curl -i -X POST localhost:8080/v1/transfers -H "X-Tenant-Id: $TENANT" -H 'Conten
      -H 'Idempotency-Key: deposit-1' \
      -d "{\"from_account_id\":$FUNDING,\"to_account_id\":$ALICE,\"amount_minor\":100000,\"currency\":\"INR\"}"
 curl localhost:8080/v1/accounts/$ALICE -H "X-Tenant-Id: $TENANT"
+```
+
+Reserve ₹300 with a hold, then charge ₹200 of it to a second account (create `$BOB` like Alice); the other ₹100 is
+released. Then check every cached number against the journal (Compose sets the admin token `dev-admin-token`, for
+local use only):
+
+```
+curl -X POST localhost:8080/v1/holds -H "X-Tenant-Id: $TENANT" -H 'Content-Type: application/json' \
+     -H 'Idempotency-Key: hold-1' \
+     -d "{\"account_id\":$ALICE,\"amount_minor\":30000,\"currency\":\"INR\",\"expires_in_seconds\":3600}"   # answers with "hold_id"
+curl -X POST localhost:8080/v1/holds/<hold_id>/capture -H "X-Tenant-Id: $TENANT" -H 'Content-Type: application/json' \
+     -H 'Idempotency-Key: capture-1' -d "{\"to_account_id\":$BOB,\"amount_minor\":20000}"
+curl -i -X POST localhost:8080/admin/reconcile -H 'Authorization: Bearer dev-admin-token'    # 202 and a Location
+curl localhost:8080/admin/reconciliation-runs/1 -H 'Authorization: Bearer dev-admin-token'   # "status":"CLEAN"
 ```
 
 ## Run the tests
@@ -164,6 +179,7 @@ notes (what breaks first at 10x and 100x) come in week 6.
 | `POST /v1/holds/{id}/void` | Releases a hold without charging it; needs an `Idempotency-Key` |
 | `GET /v1/transactions/{id}` | A posted transaction, its entries, and whether it has been reversed |
 | `POST /v1/transactions/{id}/reverse` | Undoes a transaction with a new one that negates it, at most once; needs an `Idempotency-Key` |
+| `POST /admin/reconcile` | Starts a reconciliation run (admin token); `GET /admin/reconciliation-runs/{id}` gives its findings |
 
 Errors are `application/problem+json` with a `code`, such as `INSUFFICIENT_FUNDS`, `IDEMPOTENCY_KEY_REUSED`,
 `REQUEST_IN_PROGRESS` or `TRY_AGAIN`. The full contract is in [docs/design.md](docs/design.md), section 6.
@@ -177,13 +193,15 @@ src/main/java/.../ledgercore/
                   money-moving request shares
   holds/          reserving money: authorize, capture, void, and the expiry sweeper
   reversal/       undoing a posted transaction
+  reconcile/      checking the cached numbers against the journal
   idempotency/    claiming keys and storing answers
   outbox/         the transaction.posted event
   config/, domain/
-src/main/resources/db/migration/   the schema (V1) and the database roles (V2)
+src/main/resources/db/migration/   the schema (V1), the database roles (V2), one more reconciliation finding (V3)
 src/test/java/.../ledgercore/
   schema/         what the database itself refuses
   posting/, idempotency/, holds/, reversal/, api/     behaviour, per strategy where it matters
+  reconcile/      the reconciliation job, on a database of its own
   invariants/     the randomized suite and the invariant checker
   mutants/        deliberately broken strategies the tests must catch
 docs/             design, invariants, failure modes, status
@@ -191,7 +209,6 @@ docs/             design, invariants, failure modes, status
 
 ## Limitations and what's next
 
-- Week 4: holds (authorize, capture, void, expiry), reversals, and a reconciliation job.
 - Week 5: publishing the outbox to Kafka, webhooks, API keys instead of the `X-Tenant-Id` header, and a crash test
   that kills the app with `SIGKILL` mid-run.
 - Week 6: metrics, a Grafana dashboard, the k6 benchmark, scaling notes, and the demo clip.

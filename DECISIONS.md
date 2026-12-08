@@ -99,6 +99,21 @@ self-invocation trap where a retry silently runs without a transaction. The cap 
 instead of a pile-up. `RetryPolicyTest` covers the classification, the cap and the jitter.
 Revisit if: the week-6 benchmark shows the cap giving up too early, or holding connections too long.
 
+## L-D-11  Reconciliation reads one snapshot, `REPEATABLE READ READ ONLY`  (recorded 2026-12-07)
+
+Question: the checks run one after another while postings keep committing. At what isolation?
+Options: A. READ COMMITTED, each check its own statement. B. One `REPEATABLE READ READ ONLY` transaction for all of
+them.
+Chosen: B.
+Why: `ReconciliationJobTest.twoReadsDisagreeAcrossACommitUnlessTheyShareASnapshot` shows it on PostgreSQL. Read
+Alice's balance, let a transfer commit, then sum her entries: at READ COMMITTED the reads see two moments (800, then
+750: drift that isn't there); in one snapshot they agree. Today each check is a single statement, consistent on its
+own, so A would rarely report a false finding. But B makes the run describe one moment (its account count and its
+findings agree), keeps any later check that reads in two steps (the incremental version in SCALING.md) honest, and
+READ ONLY means the job can't write to the ledger by mistake.
+Revisit if: a run got long enough that holding one snapshot became a cost (old row versions kept for it). Then
+check incrementally, from per-account checkpoints.
+
 ## L-D-12  Money is a BIGINT of minor units, capped at 10^12             (recorded 2026-12-07)
 
 Question: what type holds money?
@@ -148,3 +163,58 @@ Open: under SERIALIZABLE, reading two accounts from a small table takes a predic
 sequential scan; seen in `pg_locks`), which makes most concurrent transfers conflict (design.md, section 7). To
 decide before the week-6 benchmark.
 Revisit if: write skew were ruled out by design, or the benchmark made SERIALIZABLE's retry rate unacceptable.
+
+## L-D-18  Holds and reversals always lock their rows, whatever `ledger.strategy` says  (recorded 2026-12-07)
+
+Question: should holds and reversals come in three strategies, like transfers?
+Options: A. One way: row locks, in the same lock order as everything else. B. PESSIMISTIC, OPTIMISTIC and SERIALIZABLE
+versions of each.
+Chosen: A.
+Why: the strategies exist to compare concurrency control on the hottest path, the transfer, and that comparison is
+the benchmark. Holds and reversals are rarer; one simple, well-tested way each is worth more than three. They stay
+safe next to any transfer strategy: a capture or reversal bumps `version` like any posting, so OPTIMISTIC sees it;
+SERIALIZABLE gets `40001` from the changed row; PESSIMISTIC waits. Authorizing a hold changes `held_minor` and not
+`version`, and there OPTIMISTIC's funds guard is what refuses an update the hold made unaffordable:
+`OptimisticStrategyTest.aHoldAuthorizedBetweenTheReadAndTheWriteIsCaughtByTheFundsGuard`, and the mutant that removes
+the guard fails it with the no-overdraft CHECK (the guard had survived every mutant run until holds existed).
+Revisit if: holds became as hot as transfers, and their locks showed up in the benchmark.
+
+## L-D-19  A reversal asks "already reversed?" before its rules, and keeps `ON CONFLICT` as the last word  (recorded 2026-12-07)
+
+Question: a second reversal of one transaction, whose receiver has no money left. Which answer, and what decides?
+Options: A. Rules first, then the insert with `ON CONFLICT`: the answer is `INSUFFICIENT_FUNDS`. B. Under the account
+locks, look for an earlier reversal first (`409 ALREADY_REVERSED`), then the rules, then the insert with
+`ON CONFLICT`.
+Chosen: B.
+Why: the honest answer to a second reversal is that it's a second reversal. With A, it's usually `INSUFFICIENT_FUNDS`:
+the first reversal took the money back, so the receiver rarely has it twice. The mutant that removed the look-up
+showed exactly that: two tests got `INSUFFICIENT_FUNDS` instead of `ALREADY_REVERSED`. The look-up is reliable
+because every reversal of one transaction locks the same accounts, so none can be running while this one holds them.
+`UNIQUE (reverses_transaction_id)`, reached with `ON CONFLICT DO NOTHING` so the refusal can still be stored, stays as
+the database's guarantee if some later path skipped the locks. Today no test through the service can reach it;
+`ReversalServiceTest.theUniqueConstraintHasTheLastWordWithoutAnError` tests it directly.
+Revisit if: reversals ever ran without locking the original's accounts.
+
+## L-D-20  Reconciliation's tests get a database of their own  (recorded 2026-12-07)
+
+Question: every other integration test shares one PostgreSQL container. Reconciliation checks the whole ledger, and
+that database holds other tests' deliberate damage (the naive strategy's drift, the mutants' missing events). How do
+we test that a consistent ledger is CLEAN?
+Options: A. Share it, and assert only about the test's own accounts. B. A second container for `ReconciliationJobTest`
+alone, emptied before each test.
+Chosen: B for the job, A for the admin API (`AdminApiTest` checks the endpoints and one account's findings).
+Why: "CLEAN" and "exactly these findings" are global statements; they can only be asserted where nothing else writes.
+The cost is one more container start in CI, a few seconds. In that database the test can also turn the journal's
+triggers off to damage it in ways the app never could (a gap in a sequence, an unbalanced journal), which the shared
+database must never allow.
+Revisit if: CI time became a problem; then a separate PostgreSQL database in the same container would do.
+
+## L-D-21  A third migration, for a finding V1 had no name for  (recorded 2026-12-07)
+
+Question: the reference's first reconciliation check is that the journal sums to zero, but V1's
+`reconciliation_exceptions.kind` CHECK lists no kind for it. Where does that finding go?
+Options: A. Under an existing kind (it isn't any of them). B. Leave the check out of the job. C. `V3__journal_unbalanced_exception.sql`: widen the CHECK with `JOURNAL_UNBALANCED`.
+Chosen: C.
+Why: a migration is the normal way to change a schema that's already deployed, and this one only widens a CHECK, so
+every row V1 allowed is still allowed. `ReconciliationJobTest.aJournalThatDoesNotSumToZeroIsReported` records one.
+Revisit if: never, unless the kinds change again.
