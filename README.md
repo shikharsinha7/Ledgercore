@@ -12,8 +12,9 @@ every invariant and every answer under each strategy, and five deliberately brok
 reason predicted. Week 4 added holds (authorized, then captured all or in part, voided, or left to expire; capture,
 void and expiry racing for one hold have exactly one winner), reversals (at most one per transaction), and a
 reconciliation job that checks every cached number against the journal and names what disagrees. Week 5 so far: the
-outbox publisher, one running instance at a time (chosen by a PostgreSQL advisory lock), sending events to the app's
-log until Kafka arrives. Next: Kafka, webhooks, API keys and the crash test.
+outbox publisher, one running instance at a time (chosen by a PostgreSQL advisory lock), sending every event to Kafka
+and marking it sent only once Kafka has acknowledged it; with Kafka down, events wait in the outbox. Next: webhooks,
+API keys and the crash test.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
@@ -44,7 +45,7 @@ client ──HTTP──► TransferController ──► TransferService: retry l
             PostgreSQL 16: idempotency_records · accounts · transactions + entries · outbox_events
                                               ┆
                                               ▼
-                       OutboxPublisher (one instance at a time) → log; next: Kafka → webhooks
+                OutboxPublisher (one instance at a time) → Kafka topic ledger.events; next: webhooks
 ```
 
 One `POST /v1/transfers`, under the default strategy, in one transaction:
@@ -84,10 +85,18 @@ The full list is at the end of
 Needs Docker.
 
 ```
-docker compose up --build
+docker compose up --build                    # PostgreSQL and the app
+docker compose --profile events up --build   # the same, plus Kafka
 ```
 
-Then `http://localhost:8080/actuator/health` should answer with `"status":"UP"`.
+Then `http://localhost:8080/actuator/health` should answer with `"status":"UP"`. Without Kafka the app works as usual,
+and its events wait in the outbox (the log says the publisher can't reach Kafka, about every 30 s); start Kafka later
+with `docker compose --profile events up -d kafka` and they go out. To watch them:
+
+```
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
+  --topic ledger.events --from-beginning --formatter-property print.key=true
+```
 
 ## Try it
 
@@ -128,7 +137,8 @@ curl localhost:8080/admin/reconciliation-runs/1 -H 'Authorization: Bearer dev-ad
 
 ## Run the tests
 
-Needs JDK 25 and a running Docker daemon: the tests start a real PostgreSQL 16 with Testcontainers.
+Needs JDK 25 and a running Docker daemon: the tests start a real PostgreSQL 16 and a Kafka broker with
+Testcontainers.
 
 ```
 ./mvnw verify
@@ -211,8 +221,8 @@ docs/             design, invariants, failure modes, status
 
 ## Limitations and what's next
 
-- Week 5: publishing the outbox to Kafka, webhooks, API keys instead of the `X-Tenant-Id` header, and a crash test
-  that kills the app with `SIGKILL` mid-run.
+- Week 5, still to come: webhooks, API keys instead of the `X-Tenant-Id` header, and a crash test that kills the app
+  with `SIGKILL` mid-run.
 - Week 6: metrics, a Grafana dashboard, the k6 benchmark, scaling notes, and the demo clip.
 - Known: under SERIALIZABLE, a small accounts table makes almost every pair of concurrent transfers conflict, because
   PostgreSQL scans the whole table and locks it for reading. Money stays right, but more requests end in `503`. It is
@@ -220,8 +230,8 @@ docs/             design, invariants, failure modes, status
 
 ## Stack
 
-Java 25, Spring Boot 4, plain JDBC (`JdbcClient`, `TransactionTemplate`), Flyway, PostgreSQL 16, JUnit and
-Testcontainers. Kafka joins later for the event leg.
+Java 25, Spring Boot 4, plain JDBC (`JdbcClient`, `TransactionTemplate`), Flyway, PostgreSQL 16, Kafka 4 (one broker,
+KRaft) through the plain client, JUnit and Testcontainers.
 
 ## How this was built
 

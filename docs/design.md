@@ -395,9 +395,14 @@ delivery is at-least-once, and consumers skip copies by `event_id`. A failed rou
 waits, doubling from the poll interval (500 ms) up to 30 s. The publisher's session sets `idle_session_timeout` to 60 s,
 so a leader that the network cut off (rather than one that crashed, whose socket the OS closes) loses the lock within a
 minute. The message is a JSON envelope built from the row: `event_id`, `event_type`, `tenant_id`, `aggregate_type`,
-`aggregate_id`, `created_at` and the stored `payload`. The sink is chosen with `ledger.events.sink`: `log` writes each
-event to the app's log; Kafka arrives in the next step (`acks=all`, idempotent producer, key = the aggregate's id,
-topic `ledger.events`). With the sink down, the outbox fills and postings carry on.
+`aggregate_id`, `created_at` and the stored `payload`. The sink is chosen with `ledger.events.sink`. `kafka`, the
+default, is `KafkaEventSink`: the plain Kafka client, one record per event on the topic `ledger.events` (3 partitions,
+created by the sink before its first send), key = the aggregate's id (the transaction or hold), value = the envelope.
+The producer uses `acks=all` and `enable.idempotence=true` with `linger.ms=5`, and every wait is bounded, so a batch
+Kafka can't take fails within 10 s. A failed send throws the producer away and the next round makes a new one, so an
+unreachable broker or an unresolvable name costs one warning per round, not a client retrying in the background. `log`
+writes each event to the app's log instead, for running without a broker. With Kafka down, the outbox fills and
+postings carry on; when it's back, the backlog drains in id order.
 
 The publisher claims by `published_at IS NULL`, never from a remembered "last id sent": ids are handed out when a row
 is inserted, not when it commits, so a row with a smaller id can commit later than a bigger one, and a cursor would

@@ -57,7 +57,14 @@
             <scope>runtime</scope>
         </dependency>
 
-        <!-- Tests: JUnit, AssertJ and a real PostgreSQL 16 through Testcontainers -->
+        <!-- The outbox's events go to Kafka through the plain client (version managed by Spring Boot): the code shows
+             where it waits for the acknowledgement, and no framework commits anything on its behalf. -->
+        <dependency>
+            <groupId>org.apache.kafka</groupId>
+            <artifactId>kafka-clients</artifactId>
+        </dependency>
+
+        <!-- Tests: JUnit, AssertJ, and a real PostgreSQL 16 and Kafka through Testcontainers -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
@@ -76,6 +83,11 @@
         <dependency>
             <groupId>org.testcontainers</groupId>
             <artifactId>testcontainers-junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-kafka</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>

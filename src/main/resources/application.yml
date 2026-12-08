@@ -57,8 +57,23 @@ ledger:
   events:
     # The outbox publisher: every poll-interval, the one running app that holds the publisher's lock sends unpublished
     # outbox events to the sink, batch-size at a time, and marks them published. publish: false switches it off (the
-    # tests do, and drive publishers of their own). sink: log writes each event to the app's log.
+    # tests do, and drive publishers of their own). sink: kafka sends them to the topic below; log writes each event to
+    # the app's log instead (LEDGER_EVENTS_SINK=log, to run without a broker). With Kafka unreachable, events wait in
+    # the outbox and the publisher retries, waiting longer each time up to 30 s.
     publish: true
-    sink: log
+    sink: ${LEDGER_EVENTS_SINK:kafka}
     poll-interval: 500ms
     batch-size: 100
+    kafka:
+      # localhost:29092 is the port Compose's Kafka offers to an app running outside Compose (from an IDE); Compose
+      # points its own app at kafka:9092 (LEDGER_KAFKA_BOOTSTRAP_SERVERS).
+      bootstrap-servers: ${LEDGER_KAFKA_BOOTSTRAP_SERVERS:localhost:29092}
+      topic: ledger.events
+      partitions: 3
+      # 1 because Compose runs one broker; a real cluster would use 3, with min.insync.replicas 2 (SCALING.md)
+      replication-factor: 1
+
+logging:
+  level:
+    # The Kafka client logs its whole configuration at INFO each time a producer starts; warnings and errors still show.
+    org.apache.kafka: WARN

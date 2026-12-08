@@ -17,12 +17,20 @@ public class OutboxConfig {
     /** After a failed round the publisher waits this long at most before trying again. */
     static final Duration MAX_RETRY = Duration.ofSeconds(30);
 
-    /** {@code ledger.events.sink}: {@code log} writes each event to the app's log. */
-    @Bean
-    EventSink eventSink(@Value("${ledger.events.sink:log}") String sink) {
+    /**
+     * {@code ledger.events.sink}: {@code kafka} sends each event to the {@code ledger.events.kafka.topic} topic;
+     * {@code log} writes it to the app's log instead, for running without a broker.
+     */
+    @Bean(destroyMethod = "close")
+    EventSink eventSink(@Value("${ledger.events.sink:kafka}") String sink,
+                        @Value("${ledger.events.kafka.bootstrap-servers:localhost:29092}") String bootstrapServers,
+                        @Value("${ledger.events.kafka.topic:ledger.events}") String topic,
+                        @Value("${ledger.events.kafka.partitions:3}") int partitions,
+                        @Value("${ledger.events.kafka.replication-factor:1}") short replicationFactor) {
         return switch (sink) {
+            case "kafka" -> new KafkaEventSink(bootstrapServers, topic, partitions, replicationFactor);
             case "log" -> new LogEventSink();
-            default -> throw new IllegalStateException("ledger.events.sink must be log, not \"" + sink + "\"");
+            default -> throw new IllegalStateException("ledger.events.sink must be kafka or log, not \"" + sink + "\"");
         };
     }
 

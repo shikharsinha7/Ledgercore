@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W5.1 (outbox publisher)   Last updated: 2026-12-08
+Project: LedgerCore   Step: W5.2 (Kafka)   Last updated: 2026-12-08
 
 ## Checkpoint gates
 
@@ -43,8 +43,8 @@ Project: LedgerCore   Step: W5.1 (outbox publisher)   Last updated: 2026-12-08
 | W4.4 | `feat(reversal): compensating transactions, one per original` | done |
 | W4.5 | `feat(reconcile): snapshot-isolated reconciliation job with exception records` | done |
 | W5.1 | `feat(outbox): transactional outbox with single-publisher poller` | done |
-| W5.2 | `feat(events): publish to Kafka with acks=all and idempotent producer` | next |
-| W5.3 | `feat(webhooks): consumer dedupe, signed deliveries, backoff and DEAD state` | |
+| W5.2 | `feat(events): publish to Kafka with acks=all and idempotent producer` | done |
+| W5.3 | `feat(webhooks): consumer dedupe, signed deliveries, backoff and DEAD state` | next |
 | W5.4 | `feat(auth): API-key authentication with tenant scoping` | |
 | W5.5 | `test(chaos): kill -9 mid-run, retry unknown requests, assert invariants` | |
 | W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | |
@@ -119,17 +119,22 @@ Project: LedgerCore   Step: W5.1 (outbox publisher)   Last updated: 2026-12-08
 | 2026-12-08 | Build sandbox | W5.1: `./mvnw verify` in a clean folder with an empty Maven cache | 396 tests green |
 | 2026-12-08 | Build sandbox | W5.1: 14 code mutants (claim without `FOR UPDATE SKIP LOCKED`, with `FOR UPDATE` but no `SKIP LOCKED`, without `ORDER BY id`; events never marked; marked before the sink has them; no election; a transaction-level lock; one batch per round; no wait after a failure; a wait that doesn't grow; a database failure keeping the old connection; the message without its payload; no `idle_session_timeout`; the schedule off unless asked) | 12 of 14 caught. The 2 survivors were predicted. Without `ORDER BY id` the plan (a bitmap scan of the partial index `outbox_unpublished_idx`) still returns rows in id order, so the order holds today by luck of the plan; `ORDER BY` makes it a guarantee. `idle_session_timeout` only matters when the network cuts a leader off, which no test here produces |
 | 2026-12-08 | Build sandbox | W5.1: image build, `docker compose up`, a tenant from `ops/dev-tenant.sql`, three transfers with curl | 201 three times; the app log shows "this instance is now the outbox publisher", then one line per event from `LogEventSink`, on a `scheduling-` thread; 0 of 3 outbox rows unpublished; 17 `ledger_app` connections (the pool's 16 and the publisher's own) |
+| 2026-12-08 | Build sandbox | W5.2: `./mvnw verify` in a clean folder with an empty Maven cache, first try | 401 of 402 green. `KafkaEventSinkTest`'s paused-broker test read "any two records" and expected `before` and `after` among them, but the paused broker had also written the 50 records of the batch it took in before the pause ended, so 20 records came back without `before`. The test's reading was wrong, not the sink: it now reads until both records are there (`Kafka.readUntil`). `KafkaOutageTest` had the same weakness (reading until 1,001 records, which copies could reach before every event was read) and now reads until every stored event has been seen. Both green 3 times in a row afterwards |
+| 2026-12-08 | Build sandbox | W5.2: `./mvnw verify` in a clean folder with an empty Maven cache, after that fix | 402 tests green |
+| 2026-12-08 | Build sandbox | W5.2: `KafkaOutageTest` (broker paused, 1,000 transfers, broker back) | every transfer posted; the failed round marked nothing; the outbox drained; all 1,001 events on the topic. Sandbox, not a benchmark: 1,101 records, so 100 copies, exactly the one batch the broker took in while paused (its socket still accepted the bytes) and that the next round sent again |
+| 2026-12-08 | Build sandbox | W5.2: 9 code mutants (`acks=1`; not idempotent; acknowledgements not awaited; key = event id; producer kept after a failure; topic not created by the sink; a failed acknowledgement ignored; delivery timeout left at Kafka's 2 minutes; sending on after a send that failed at once) | 8 of 9 caught. The survivor was predicted: a producer kept after a failure recovers by itself once the broker answers; throwing it away is about a clean start and fewer warnings, not about correctness. One mutant run hung (acknowledgements not awaited): its thread dump showed every `send` waiting 5 s for partition information, which a new producer during an outage would do in the real code too, 100 times per batch. Fixed before this snapshot (a send that fails at once ends the batch), and `KafkaEventSinkTest` now sends a second batch through a new producer while the broker is paused; the last mutant above is that fix removed |
+| 2026-12-08 | Build sandbox | W5.2: image build, `docker compose up` without Kafka, three transfers, then `docker compose --profile events up -d kafka` | without Kafka: 201 three times, 3 of 3 events unpublished, one warning per round (the name `kafka` doesn't resolve), the wait growing to 16 s. With Kafka: the outbox empty within 8 s, "sending again, after 6 failed round(s)"; the topic created with 3 partitions; the console consumer showed the three events keyed by transaction id. Memory: Kafka about 350 MB, the app about 190 MB |
 
 ## This step
 
-Done:      The outbox publisher. Every running app has one; only the instance holding a session-level PostgreSQL
-           advisory lock sends, on a connection of its own outside the pool. A batch is one transaction: claim up to
-           100 unpublished events in id order with `FOR UPDATE SKIP LOCKED`, hand them to the sink, mark them
-           published, commit. A failed round marks nothing and the next waits longer (500 ms doubling to 30 s). For
-           now the sink is the app's log (`ledger.events.sink=log`). DECISIONS L-D-9. The publisher's tests run on a
-           database of their own (`support/OwnDatabase`, now also used by `ReconciliationJobTest`).
-Next:      W5.2: a Kafka sink (`acks=all`, idempotent producer), Kafka in Compose behind a profile, and the test that
-           pauses Kafka while transfers are posted.
+Done:      Events go to Kafka. `KafkaEventSink` (the default sink) sends one record per event to `ledger.events`
+           (3 partitions, created by the sink), key = the transaction or hold id, and returns only once every record
+           is acknowledged: `acks=all`, idempotent producer, `linger.ms=5`, every wait bounded so a failed batch fails
+           within 10 s. A failure throws the producer away; the next round makes a new one. Kafka runs in Compose with
+           `--profile events`; without it the app works and events wait in the outbox. DECISIONS L-D-5 and L-D-10.
+           `LEDGER_EVENTS_SINK=log` still writes events to the log instead.
+Next:      W5.3: the webhook consumer (dedupe by `event_id`, offsets committed after the database), signed deliveries
+           with backoff and `DEAD`, `POST /v1/webhook-endpoints` and `GET /v1/webhook-deliveries`.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL

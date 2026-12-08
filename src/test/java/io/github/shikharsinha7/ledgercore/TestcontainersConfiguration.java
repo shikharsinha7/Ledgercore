@@ -21,6 +21,9 @@ public class TestcontainersConfiguration {
     /** Same tag as docker-compose.yml, so tests and the local stack run the same server. */
     public static final String POSTGRES_IMAGE = "postgres:16.16";
 
+    /** Same tag as docker-compose.yml's Kafka, for the tests that need a broker (support/Kafka). */
+    public static final String KAFKA_IMAGE = "apache/kafka:4.4.0";
+
     @Bean
     PostgreSQLContainer postgres() {
         return new PostgreSQLContainer(DockerImageName.parse(POSTGRES_IMAGE))

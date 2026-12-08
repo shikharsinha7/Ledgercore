@@ -62,6 +62,26 @@ order, deadlocks under the hot-account profile (`MutantSuiteTest`). Its balances
 PostgreSQL aborts a victim, which then retries: the bug shows up only as deadlocks and wasted retries.
 Revisit if: a posting ever touches rows whose ids aren't known before it starts.
 
+## L-D-5  Events go to Kafka, through the plain client                    (recorded 2026-12-08)
+
+Question: where do the outbox's events go, and through what?
+Options: A. Kafka. B. RabbitMQ. C. No broker: consumers read the outbox table themselves. And for Kafka: the plain
+`kafka-clients` producer, or Spring for Apache Kafka.
+Chosen: A, with the plain client.
+Why: the outbox works with any broker, so this is about what consumers get. Kafka keeps records after they're read,
+so a new consumer, or one that lost its state, can read the history again from an offset; RabbitMQ deletes a message
+once it's acknowledged. Records with one key stay in order in one partition, which is the ordering promise the event
+contract makes (L-D-10). Without a broker, every consumer would poll the ledger's own database. The plain client keeps
+the two things that matter in sight in `KafkaEventSink`: the producer settings, and the wait for every acknowledgement
+before the publisher marks anything. Spring's `KafkaTemplate` would do the same with more configuration in between.
+`KafkaOutageTest.eventsPostedWhileKafkaIsDownAllReachTheTopicOnceItIsBack` shows what the outbox buys: 1,000 transfers
+posted while the broker didn't answer all succeeded, waited in the outbox, and every event reached the topic once the
+broker was back.
+Costs: memory. The broker is the heaviest thing in Compose (a 512 MB heap), so it runs only with `--profile events`,
+and the app runs fine without it. With one broker, replication factor 1: losing the broker's disk would lose
+published events (SCALING.md says what a real cluster uses).
+Revisit if: consumers only ever needed a work queue (then RabbitMQ is simpler), or there were no consumers but our own.
+
 ## L-D-6  A replay returns the original status, not 200                 (recorded 2026-12-07)
 
 Question: what does a retry of a request that already ran get back?
@@ -120,6 +140,20 @@ A leader the network cut off (not crashed) keeps its session until PostgreSQL no
 on that session bounds the wait.
 Revisit if: one sender couldn't keep up. Then split the work (several locks, each owning a share of the aggregates) or
 read the write-ahead log instead (CDC, SCALING.md).
+
+## L-D-10  The Kafka key is the aggregate's id                             (recorded 2026-12-08)
+
+Question: what is each record's key? The key decides the partition, and Kafka keeps order only within a partition.
+Options: A. The aggregate's id (the transaction, or the hold). B. The tenant id. C. The account id.
+Chosen: A.
+Why: it keeps every event about one transaction or one hold in order (a hold's `hold.authorized` before its
+`hold.voided`), and spreads the load evenly over the partitions. B would order a whole tenant, but one busy tenant
+would pile onto one partition. C has no single answer: a transfer touches two accounts, so it would need one event per
+account leg, and consumers would have to stitch a transfer back together. So the contract is order per aggregate;
+a consumer that needs an account's order has `account_seq` in every entry of the payload.
+`KafkaEventSinkTest.everyEventLandsOnTheTopicKeyedByItsAggregateInTheOrderSent` checks the key and the per-key order.
+Revisit if: a consumer needed strict per-account order from Kafka itself. Then emit one event per account leg, keyed
+by account.
 
 ## L-D-11  Reconciliation reads one snapshot, `REPEATABLE READ READ ONLY`  (recorded 2026-12-07)
 
