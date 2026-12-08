@@ -13,7 +13,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * <p>Not here, because something stronger already guarantees them: L-INV-7 (append-only triggers and the app role's
  * privileges; the schema tests), L-INV-14 (a composite foreign key) and L-INV-15 (column types). L-INV-6 and the
  * "same answer" half of L-INV-5 are about what each request got back, so the randomized suite checks them from the
- * outcomes. L-INV-10, 12 and 13 come with holds, webhooks and reversals.
+ * outcomes. L-INV-12 and 13 come with webhooks and reversals.
  *
  * <p>Every query is limited to one tenant (each test has its own) and reaches entries through the tenant's accounts,
  * so it reads that tenant's rows only, however much the shared test database holds.
@@ -49,6 +49,7 @@ public final class InvariantChecker {
         found.addAll(sequencesRunWithoutGaps(jdbc, tenant));
         found.addAll(balanceAfterChainsHold(jdbc, tenant));
         found.addAll(heldMatchesActiveHolds(jdbc, tenant));
+        found.addAll(holdsAreChargedOnceAndAsRecorded(jdbc, tenant));
         found.addAll(onePostedEventPerTransaction(jdbc, tenant));
         return found;
     }
@@ -153,6 +154,29 @@ public final class InvariantChecker {
                 WHERE a.tenant_id = :tenant AND a.held_minor <> COALESCE(h.total, 0)
                 ORDER BY a.id
                 """);
+    }
+
+    /**
+     * L-INV-10: a CAPTURED hold has exactly one capture transaction, any other hold none, and the capture debited the
+     * hold's account exactly the {@code captured_minor} the hold records.
+     */
+    static List<String> holdsAreChargedOnceAndAsRecorded(JdbcClient jdbc, UUID tenant) {
+        List<String> found = new ArrayList<>(list(jdbc, tenant, """
+                SELECT 'L-INV-10: hold ' || h.id || ' is ' || h.status || ' with ' || count(t.id) || ' capture transactions'
+                FROM holds h LEFT JOIN transactions t ON t.hold_id = h.id
+                WHERE h.tenant_id = :tenant
+                GROUP BY h.id, h.status
+                HAVING count(t.id) <> CASE WHEN h.status = 'CAPTURED' THEN 1 ELSE 0 END
+                """));
+        found.addAll(list(jdbc, tenant, """
+                SELECT 'L-INV-10: hold ' || h.id || ' records ' || COALESCE(h.captured_minor::text, 'nothing')
+                       || ' captured, but its account was debited ' || COALESCE((-e.amount_minor)::text, 'nothing')
+                FROM holds h
+                JOIN transactions t ON t.hold_id = h.id
+                LEFT JOIN entries e ON e.transaction_id = t.id AND e.account_id = h.account_id
+                WHERE h.tenant_id = :tenant AND e.amount_minor IS DISTINCT FROM -h.captured_minor
+                """));
+        return found;
     }
 
     /** L-INV-11: each transaction has exactly one transaction.posted event in the outbox. */

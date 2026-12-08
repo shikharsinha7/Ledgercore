@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W4.1 (holds: authorize and void)   Last updated: 2026-12-07
+Project: LedgerCore   Step: W4.2 (holds: capture)   Last updated: 2026-12-07
 
 ## Checkpoint gates
 
@@ -38,8 +38,8 @@ Project: LedgerCore   Step: W4.1 (holds: authorize and void)   Last updated: 202
 | W3.3 | `test(mutants): no-lock, unordered-lock, no-idempotency and no-outbox mutants must fail the suite` | done |
 | W3.4 | `docs: first DECISIONS entries and README skeleton`, then tag `v0.1-core` | done (the tag is mine to push) |
 | W4.1 | `feat(holds): authorize and void with conditional status transitions` | done |
-| W4.2 | `feat(holds): capture (full or partial) with account-first lock order` | next |
-| W4.3 | `feat(holds): expiry sweeper and capture-void-expire race test` | |
+| W4.2 | `feat(holds): capture (full or partial) with account-first lock order` | done |
+| W4.3 | `feat(holds): expiry sweeper and capture-void-expire race test` | next |
 | W4.4 | `feat(reversal): compensating transactions, one per original` | |
 | W4.5 | `feat(reconcile): snapshot-isolated reconciliation job with exception records` | |
 | W5 | outbox, Kafka, webhooks, API-key auth, crash test | |
@@ -96,17 +96,18 @@ Project: LedgerCore   Step: W4.1 (holds: authorize and void)   Last updated: 202
 | 2026-12-07 | Build sandbox | W3.4 again in a new sandbox, before week 4: `./mvnw verify` | 272 tests green |
 | 2026-12-07 | Build sandbox | W4.1: `./mvnw verify` in a clean folder with an empty Maven cache | 313 tests green |
 | 2026-12-07 | Build sandbox | W4.1: 16 code mutants (OPTIMISTIC's funds guard; authorize: no funds check, balance instead of available, `held_minor` not raised, `version` bumped, inactive account allowed, no event; void: flip without `status = 'ACTIVE'`, hold read without the tenant, no release; void with a body, expiry range, void hash without the hold id; key steps: claim timeout not converted, refusal not stored, success not stored) | 16 of 16 caught. OPTIMISTIC's funds guard, which survived every run in weeks 2 and 3, now fails `OptimisticStrategyTest.aHoldAuthorizedBetweenTheReadAndTheWriteIsCaughtByTheFundsGuard`, and only that test, with the predicted `accounts_no_overdraft` CHECK violation |
+| 2026-12-07 | Build sandbox | W4.2: `./mvnw verify` in a clean folder with an empty Maven cache | 337 tests green |
+| 2026-12-07 | Build sandbox | W4.2: 18 code mutants (release and debit as two statements, debit first; capture flip without its deadline, without `status = 'ACTIVE'`; requested amount ignored; partial capture releasing only what it charged; each capture rule removed: amount, same account, ACTIVE, currency; accounts locked in request order; `hold_read` locking the hold; void not locking the account first; capture not linked to its hold; no event; an expired hold answered `HOLD_NOT_ACTIVE`; the API dropping the amount; the hash ignoring it; the L-INV-10 query's amount half removed) | 18 of 18 caught. Debit-then-release failed four capture tests, not only the one written for it: any capture larger than what was available outside the hold breaks the CHECK |
 
 ## This step
 
-Done:      Holds can be authorized (`POST /v1/holds`) and voided (`POST /v1/holds/{id}/void`). Authorize locks the
-           account, checks what's available (balance minus other holds), raises `held_minor` and inserts the hold;
-           void locks the account first, then flips the hold only if it's still ACTIVE, and releases it only if the
-           flip returned it. Both run through the same key steps as a transfer (`KeySteps`, now shared: claim first,
-           replay or refuse, store the answer), in the same retry loop (`RetryLoop`, taken out of `TransferService`).
-           The handoff's open item is closed: a hold authorized between OPTIMISTIC's read and its write leaves
-           `version` alone, and the funds guard is what refuses the update.
-Next:      W4.2: capture, full or partial, with accounts locked before the hold row.
+Done:      Holds can be captured (`POST /v1/holds/{id}/capture`), all or part, into another of the tenant's accounts.
+           The hold is read without a lock to learn its account, both accounts are locked lowest id first, every rule
+           is checked, and only then does a conditional update flip the hold (still ACTIVE, still before its deadline
+           by `clock_timestamp()`). One statement releases the whole hold and debits the captured amount, so the
+           no-overdraft CHECK never sees a half-way state. The answer is the `HOLD_CAPTURE` transaction, linked to its
+           hold. `HoldLockOrderTest` shows capture and void lock accounts before the hold row.
+Next:      W4.3: the expiry sweeper, and capture, void and expiry racing for one hold.
 Blocked:   Nothing.
 Not run yet: CI for this commit, and the nightly workflow. Tag `v0.1-core` on the W3.4 commit (CI #17 is green): mine
            to push.

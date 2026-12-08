@@ -123,16 +123,16 @@ public abstract class AbstractPostingStrategy implements PostingStrategy {
         UUID transactionId = UUID.randomUUID();
         journal.insertTransaction(transactionId, command.tenantId(), kind, command.description());
 
-        List<PostedTransfer.Entry> entries = new ArrayList<>();
+        List<PostedTransaction.Entry> entries = new ArrayList<>();
         for (AccountRow account : accountsRead) {
             long amount = account.id() == from.id() ? -command.amountMinor() : command.amountMinor();
             BalanceChange change = applyLine(account, amount);
             journal.insertEntry(transactionId, account.id(), command.currency(), change.version(), amount,
                     change.balanceMinor());
-            entries.add(new PostedTransfer.Entry(account.id(), change.version(), amount, change.balanceMinor()));
+            entries.add(new PostedTransaction.Entry(account.id(), change.version(), amount, change.balanceMinor()));
         }
 
-        String body = json.writeValueAsString(PostedTransfer.of(transactionId, kind, command, entries));
+        String body = json.writeValueAsString(PostedTransaction.ofTransfer(transactionId, kind, command, entries));
         outbox.insert(command.tenantId(), "transaction", transactionId.toString(), OutboxRepository.TRANSACTION_POSTED,
                 body);
         return new Posted(transactionId, body);

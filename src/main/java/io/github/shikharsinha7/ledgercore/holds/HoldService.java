@@ -2,17 +2,24 @@ package io.github.shikharsinha7.ledgercore.holds;
 
 import static io.github.shikharsinha7.ledgercore.domain.ErrorCode.ACCOUNT_NOT_ACTIVE;
 import static io.github.shikharsinha7.ledgercore.domain.ErrorCode.ACCOUNT_NOT_FOUND;
+import static io.github.shikharsinha7.ledgercore.domain.ErrorCode.AMOUNT_EXCEEDS_HOLD;
 import static io.github.shikharsinha7.ledgercore.domain.ErrorCode.CURRENCY_MISMATCH;
+import static io.github.shikharsinha7.ledgercore.domain.ErrorCode.HOLD_EXPIRED;
 import static io.github.shikharsinha7.ledgercore.domain.ErrorCode.HOLD_NOT_ACTIVE;
 import static io.github.shikharsinha7.ledgercore.domain.ErrorCode.HOLD_NOT_FOUND;
 import static io.github.shikharsinha7.ledgercore.domain.ErrorCode.INSUFFICIENT_FUNDS;
+import static io.github.shikharsinha7.ledgercore.domain.ErrorCode.SAME_ACCOUNT;
 
 import io.github.shikharsinha7.ledgercore.outbox.OutboxRepository;
 import io.github.shikharsinha7.ledgercore.posting.AccountRepository;
+import io.github.shikharsinha7.ledgercore.posting.AccountRepository.BalanceChange;
 import io.github.shikharsinha7.ledgercore.posting.AccountRow;
+import io.github.shikharsinha7.ledgercore.posting.JournalRepository;
 import io.github.shikharsinha7.ledgercore.posting.KeyedRequests;
 import io.github.shikharsinha7.ledgercore.posting.KeyedRequests.Outcome;
+import io.github.shikharsinha7.ledgercore.posting.PostedTransaction;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -36,14 +43,16 @@ public class HoldService {
     private final KeyedRequests requests;
     private final AccountRepository accounts;
     private final HoldRepository holds;
+    private final JournalRepository journal;
     private final OutboxRepository outbox;
     private final JsonMapper json;
 
-    public HoldService(KeyedRequests requests, AccountRepository accounts, HoldRepository holds, OutboxRepository outbox,
-                       JsonMapper json) {
+    public HoldService(KeyedRequests requests, AccountRepository accounts, HoldRepository holds,
+                       JournalRepository journal, OutboxRepository outbox, JsonMapper json) {
         this.requests = requests;
         this.accounts = accounts;
         this.holds = holds;
+        this.journal = journal;
         this.outbox = outbox;
         this.json = json;
     }
@@ -69,6 +78,52 @@ public class HoldService {
             HoldRow hold = holds.insert(UUID.randomUUID(), command.tenantId(), account.id(), command.currency(),
                     command.amountMinor(), command.expiresInSeconds());
             return done(command.tenantId(), 201, hold, OutboxRepository.HOLD_AUTHORIZED);
+        });
+    }
+
+    /**
+     * Charges a hold, all of it or part: moves the captured amount from the hold's account to another account, as a
+     * {@code HOLD_CAPTURE} transaction linked to the hold, and ends the hold. A partial capture releases the whole hold,
+     * so the rest is available again. 201 with the transaction.
+     *
+     * <ol>
+     *   <li>Read the hold without a lock, to learn its account and amount, and check the request against it.</li>
+     *   <li>Lock both accounts, lowest id first: the same order as a transfer, so a capture and a transfer can't
+     *       deadlock. Both must be ACTIVE (a capture moves money), and the destination must hold the hold's currency.
+     *       Every rule that can refuse runs here, before anything is written.</li>
+     *   <li>Flip the hold to CAPTURED, only if it's still ACTIVE and before its deadline. This decides the race with a
+     *       void or the sweeper; if it updates nothing, nothing else happens.</li>
+     *   <li>Write the transaction and, per account in id order, its line and entry: on the hold's account one statement
+     *       that releases the hold and debits the captured amount; on the destination a plain credit.</li>
+     * </ol>
+     */
+    public PostingResult capture(CaptureHold command) {
+        return requests.run(command.keyed(), "hold capture", () -> {
+            Optional<HoldRow> found = holds.find(command.tenantId(), command.holdId());
+            if (found.isEmpty()) {
+                return Outcome.refused(HOLD_NOT_FOUND, "hold " + command.holdId() + " was not found");
+            }
+            HoldRow hold = found.get();
+            long captured = command.amountMinor() != null ? command.amountMinor() : hold.amountMinor();
+            if (captured > hold.amountMinor()) {
+                return Outcome.refused(AMOUNT_EXCEEDS_HOLD, "hold " + hold.id() + " reserves " + hold.amountMinor()
+                        + "; the capture asks for " + captured);
+            }
+            if (command.toAccountId() == hold.accountId()) {
+                return Outcome.refused(SAME_ACCOUNT, "a hold can't be captured into the account it is on");
+            }
+
+            List<AccountRow> locked = accounts.lockInIdOrder(command.tenantId(),
+                    List.of(hold.accountId(), command.toAccountId()));
+            Optional<Outcome> refusal = captureRefusal(command, hold, locked);
+            if (refusal.isPresent()) {
+                return refusal.get();
+            }
+
+            if (holds.captureIfActive(command.tenantId(), hold.id(), captured).isEmpty()) {
+                return notActiveOrExpired(command.tenantId(), hold.id());
+            }
+            return postCapture(command.tenantId(), hold, captured, locked);
         });
     }
 
@@ -109,6 +164,61 @@ public class HoldService {
                     + account.availableMinor() + " available; the hold needs " + command.amountMinor()));
         }
         return Optional.empty();
+    }
+
+    /** The account rules for a capture, checked on the locked rows. The hold's own account always exists. */
+    private static Optional<Outcome> captureRefusal(CaptureHold command, HoldRow hold, List<AccountRow> locked) {
+        Optional<AccountRow> to = locked.stream().filter(a -> a.id() == command.toAccountId()).findFirst();
+        if (to.isEmpty()) {
+            // The same words whether the id doesn't exist or belongs to another tenant: nothing leaks.
+            return Optional.of(Outcome.refused(ACCOUNT_NOT_FOUND, "account " + command.toAccountId() + " was not found"));
+        }
+        for (AccountRow account : locked) {
+            if (!account.isActive()) {
+                return Optional.of(Outcome.refused(ACCOUNT_NOT_ACTIVE,
+                        "account " + account.id() + " is " + account.status()));
+            }
+        }
+        if (!to.get().currency().equals(hold.currency())) {
+            return Optional.of(Outcome.refused(CURRENCY_MISMATCH, "account " + to.get().id() + " holds "
+                    + to.get().currency() + "; the hold is in " + hold.currency()));
+        }
+        return Optional.empty();
+    }
+
+    /** The hold is CAPTURED now: write the money side. {@code locked} is in id order. */
+    private Outcome postCapture(UUID tenantId, HoldRow hold, long captured, List<AccountRow> locked) {
+        UUID transactionId = UUID.randomUUID();
+        journal.insertCaptureTransaction(transactionId, tenantId, hold.id());
+
+        List<PostedTransaction.Entry> entries = new ArrayList<>();
+        for (AccountRow account : locked) {
+            boolean source = account.id() == hold.accountId();
+            long amount = source ? -captured : captured;
+            BalanceChange change = source
+                    ? holds.debitCapture(account.id(), hold.amountMinor(), captured)
+                    : accounts.postLine(account.id(), captured);
+            journal.insertEntry(transactionId, account.id(), hold.currency(), change.version(), amount,
+                    change.balanceMinor());
+            entries.add(new PostedTransaction.Entry(account.id(), change.version(), amount, change.balanceMinor()));
+        }
+
+        String body = json.writeValueAsString(
+                PostedTransaction.ofCapture(transactionId, hold.id(), captured, hold.currency(), entries));
+        outbox.insert(tenantId, "transaction", transactionId.toString(), OutboxRepository.TRANSACTION_POSTED, body);
+        return new Outcome.Done(201, transactionId, body);
+    }
+
+    /**
+     * A capture's flip updated nothing: the hold was resolved already, or its deadline has passed. Read under the
+     * account lock (see {@link #notActive}), so the answer is final.
+     */
+    private Outcome notActiveOrExpired(UUID tenantId, UUID holdId) {
+        HoldRow now = holds.find(tenantId, holdId).orElseThrow();
+        if (!now.isActive()) {
+            return Outcome.refused(HOLD_NOT_ACTIVE, "hold " + holdId + " is already " + now.status());
+        }
+        return Outcome.refused(HOLD_EXPIRED, "hold " + holdId + " expired at " + now.expiresAt());
     }
 
     /**

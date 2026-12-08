@@ -17,7 +17,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** {@code POST /v1/holds} and {@code POST /v1/holds/{id}/void} over real HTTP, as a client sees them. */
+/** The hold endpoints (authorize, capture, void) over real HTTP, as a client sees them. */
 @LedgerIntegrationTest
 class HoldApiTest {
 
@@ -145,6 +145,42 @@ class HoldApiTest {
         assertThat(code(unknown)).isEqualTo("HOLD_NOT_FOUND");
         assertThat(malformed.status()).isEqualTo(400);
         assertThat(code(malformed)).isEqualTo("INVALID_REQUEST");
+    }
+
+    @Test
+    void capturingAnswers201WithTheTransactionAndMovesTheMoney() {
+        long bob = new LedgerFixtures(Db.asOwner(postgres)).newCustomer(tenant);
+        String holdId = holdId(authorize(UUID.randomUUID().toString(), alice, 600, 3_600));
+
+        Response captured = http.post("/v1/holds/" + holdId + "/capture", "{\"to_account_id\": " + bob + ", \"amount_minor\": 250}",
+                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", UUID.randomUUID().toString());
+        Response again = http.post("/v1/holds/" + holdId + "/capture", "{\"to_account_id\": " + bob + "}",
+                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", UUID.randomUUID().toString());
+
+        assertThat(captured.status()).isEqualTo(201);
+        JsonNode body = json.readTree(captured.body());
+        assertThat(body.get("kind").asString()).isEqualTo("HOLD_CAPTURE");
+        assertThat(body.get("hold_id").asString()).isEqualTo(holdId);
+        assertThat(account(alice).get("available_minor").asLong()).isEqualTo(750);
+        assertThat(account(bob).get("balance_minor").asLong()).isEqualTo(250);
+        assertThat(again.status()).isEqualTo(409);
+        assertThat(code(again)).isEqualTo("HOLD_NOT_ACTIVE");
+    }
+
+    @Test
+    void capturingMoreThanTheHoldIs422AndABadBodyIs400() {
+        long bob = new LedgerFixtures(Db.asOwner(postgres)).newCustomer(tenant);
+        String holdId = holdId(authorize(UUID.randomUUID().toString(), alice, 600, 3_600));
+
+        Response tooMuch = http.post("/v1/holds/" + holdId + "/capture", "{\"to_account_id\": " + bob + ", \"amount_minor\": 601}",
+                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", UUID.randomUUID().toString());
+        Response noDestination = http.post("/v1/holds/" + holdId + "/capture", "{}",
+                "X-Tenant-Id", tenant.toString(), "Idempotency-Key", UUID.randomUUID().toString());
+
+        assertThat(tooMuch.status()).isEqualTo(422);
+        assertThat(code(tooMuch)).isEqualTo("AMOUNT_EXCEEDS_HOLD");
+        assertThat(noDestination.status()).isEqualTo(400);
+        assertThat(account(alice).get("held_minor").asLong()).isEqualTo(600);
     }
 
     private Response authorize(String key, long account, long amount, long seconds) {

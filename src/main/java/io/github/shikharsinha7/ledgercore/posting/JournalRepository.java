@@ -29,6 +29,21 @@ public class JournalRepository {
     }
 
     /**
+     * {@code insert_capture_transaction}: the header of a capture, linked to its hold. {@code UNIQUE (hold_id)} means a
+     * hold can be charged at most once even if every status check before this had a bug.
+     */
+    public void insertCaptureTransaction(UUID id, UUID tenantId, UUID holdId) {
+        jdbc.sql("""
+                        INSERT INTO transactions (id, tenant_id, kind, hold_id)
+                        VALUES (:id, :tenant_id, 'HOLD_CAPTURE', :hold_id)
+                        """)
+                .param("id", id)
+                .param("tenant_id", tenantId)
+                .param("hold_id", holdId)
+                .update();
+    }
+
+    /**
      * {@code insert_entry}: one signed line (credit +, debit −). {@code accountSeq} and {@code balanceAfterMinor} come
      * from the {@code post_line} that just changed the account, so they're exact.
      */

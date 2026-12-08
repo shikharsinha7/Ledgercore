@@ -141,6 +141,34 @@ class InvariantCheckerTest {
         });
     }
 
+    /**
+     * A capture transaction for a hold still marked ACTIVE: a second capture of the same hold would look like this to
+     * the hold's row. And a hold marked CAPTURED for more than its account was actually debited.
+     */
+    @Test
+    void aHoldChargedWithoutBeingMarkedOrMarkedWithoutBeingChargedIsReported() {
+        owner.rolledBack(tx -> {
+            UUID hold = UUID.randomUUID();
+            tx.sql("UPDATE accounts SET held_minor = 100 WHERE id = :id").param("id", alice).update();
+            tx.sql("""
+                    INSERT INTO holds (id, tenant_id, account_id, currency, amount_minor, expires_at)
+                    VALUES (:id, :tenant, :account, 'INR', 100, clock_timestamp() + interval '1 hour')
+                    """).param("id", hold).param("tenant", tenant).param("account", alice).update();
+            UUID capture = UUID.randomUUID();
+            tx.sql("INSERT INTO transactions (id, tenant_id, kind, hold_id) VALUES (:id, :tenant, 'HOLD_CAPTURE', :hold)")
+                    .param("id", capture).param("tenant", tenant).param("hold", hold).update();
+            LedgerFixtures.postLines(tx, capture, "INR", Map.of(alice, -60L, bob, 60L));
+            tx.sql("""
+                    INSERT INTO outbox_events (tenant_id, aggregate_type, aggregate_id, event_type, payload)
+                    VALUES (:tenant, 'transaction', :id, 'transaction.posted', '{}')
+                    """).param("tenant", tenant).param("id", capture.toString()).update();
+
+            assertThat(InvariantChecker.checkWith(tx, tenant)).containsExactly(
+                    "L-INV-10: hold " + hold + " is ACTIVE with 1 capture transactions",
+                    "L-INV-10: hold " + hold + " records nothing captured, but its account was debited 60");
+        });
+    }
+
     @Test
     void aTransactionWithoutItsEventIsReported() {
         owner.rolledBack(tx -> {

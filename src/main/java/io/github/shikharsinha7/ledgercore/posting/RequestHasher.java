@@ -24,6 +24,8 @@ public final class RequestHasher {
     public static final String HOLDS = "POST /v1/holds";
     /** Voiding a hold. Stored as the template; the hash is over the real path, hold id included. */
     public static final String HOLD_VOID = "POST /v1/holds/{id}/void";
+    /** Capturing a hold, likewise. */
+    public static final String HOLD_CAPTURE = "POST /v1/holds/{id}/capture";
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -58,6 +60,17 @@ public final class RequestHasher {
      */
     public static byte[] voidHold(UUID holdId) {
         return hash("POST /v1/holds/" + holdId + "/void", Map.of());
+    }
+
+    /**
+     * The hash of a {@code POST /v1/holds/{id}/capture} request. {@code amountMinor} is null when the body leaves it
+     * out (capture the whole hold); a null value is left out of the canonical JSON, like any absent field.
+     */
+    public static byte[] captureHold(UUID holdId, long toAccountId, Long amountMinor) {
+        Map<String, Object> fields = new TreeMap<>();
+        fields.put("to_account_id", toAccountId);
+        fields.put("amount_minor", amountMinor);
+        return hash("POST /v1/holds/" + holdId + "/capture", fields);
     }
 
     /** @param endpoint method and path, for example {@code POST /v1/transfers} */

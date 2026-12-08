@@ -35,6 +35,10 @@ public enum ErrorCode {
     SAME_ACCOUNT(422),
     /** The hold was already captured, voided or expired: a hold ends exactly once. */
     HOLD_NOT_ACTIVE(409),
+    /** The hold is past its deadline (by the database clock), so it can't be captured; only released. */
+    HOLD_EXPIRED(409),
+    /** A capture asked for more than the hold reserved. */
+    AMOUNT_EXCEEDS_HOLD(422),
 
     // ----- answers about the key or the moment, never stored -----
 

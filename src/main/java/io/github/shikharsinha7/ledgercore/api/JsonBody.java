@@ -53,6 +53,12 @@ final class JsonBody {
         return new JsonBody(parsed);
     }
 
+    /** True when the field is present and not {@code null}. */
+    boolean has(String field) {
+        JsonNode value = object.get(field);
+        return value != null && !value.isNull();
+    }
+
     /** A required JSON integer that fits a {@code long}. Anything else is refused with {@code code}. */
     long requiredLong(String field, ErrorCode code, String rule) {
         JsonNode value = object.get(field);

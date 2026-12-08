@@ -1,5 +1,6 @@
 package io.github.shikharsinha7.ledgercore.holds;
 
+import io.github.shikharsinha7.ledgercore.posting.AccountRepository.BalanceChange;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
@@ -76,6 +77,45 @@ public class HoldRepository {
                 .param("tenant_id", tenantId)
                 .query(HOLD)
                 .optional();
+    }
+
+    /**
+     * {@code hold_capture_flip}: ACTIVE becomes CAPTURED, only if it is still ACTIVE and still before its deadline.
+     * The deadline is compared with {@code clock_timestamp()}, the time this statement runs: the account lock may have
+     * taken a while, and {@code now()} would still say when the transaction began. Empty means the hold was already
+     * resolved, or has expired; the caller reads it again to say which.
+     */
+    public Optional<HoldRow> captureIfActive(UUID tenantId, UUID holdId, long capturedMinor) {
+        return jdbc.sql("""
+                        UPDATE holds SET status = 'CAPTURED', captured_minor = :captured_minor, resolved_at = clock_timestamp()
+                        WHERE id = :id AND tenant_id = :tenant_id AND status = 'ACTIVE' AND expires_at > clock_timestamp()
+                        RETURNING\s""" + COLUMNS)
+                .param("captured_minor", capturedMinor)
+                .param("id", holdId)
+                .param("tenant_id", tenantId)
+                .query(HOLD)
+                .optional();
+    }
+
+    /**
+     * {@code hold_capture_source}: on the hold's account, releases the whole hold and debits the captured amount in one
+     * statement, and bumps {@code version} for the entry. One statement because the no-overdraft CHECK runs after each
+     * statement: with balance 1,000 and the whole 1,000 held, debiting 700 first would leave {@code balance − held}
+     * at −700 and the CHECK would refuse it, though the end state (balance 300, held 0) is fine. A partial capture
+     * releases the whole hold too, so the rest becomes available again.
+     */
+    public BalanceChange debitCapture(long accountId, long holdAmount, long capturedMinor) {
+        return jdbc.sql("""
+                        UPDATE accounts SET held_minor = held_minor - :hold_amount, balance_minor = balance_minor - :captured_minor,
+                                            version = version + 1
+                        WHERE id = :account_id
+                        RETURNING balance_minor, version
+                        """)
+                .param("hold_amount", holdAmount)
+                .param("captured_minor", capturedMinor)
+                .param("account_id", accountId)
+                .query(BalanceChange.class)
+                .single();
     }
 
     /**

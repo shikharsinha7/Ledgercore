@@ -170,7 +170,9 @@ token from the `LEDGER_ADMIN_TOKEN` environment variable.
 **Holds.** `POST /v1/holds` takes `{account_id, amount_minor, currency, expires_in_seconds}`, all four required;
 `expires_in_seconds` is 60 to 604,800 (one minute to seven days), anything else is `400 INVALID_REQUEST`. It answers
 `201` with the hold: `{hold_id, status, account_id, amount_minor, currency, expires_at}`, `expires_at` in UTC by the
-database clock. `POST /v1/holds/{id}/void` takes no body (an empty JSON object is accepted, any field is a `400`) and
+database clock. `POST /v1/holds/{id}/capture` takes `{to_account_id, amount_minor?}`; without an amount it captures
+the whole hold, and more than the hold is `422 AMOUNT_EXCEEDS_HOLD` (stored, because it depends on the hold, not just
+the request). It answers `201` with the transaction, shaped like a transfer's plus `hold_id`. `POST /v1/holds/{id}/void` takes no body (an empty JSON object is accepted, any field is a `400`) and
 answers `200` with the hold, now `VOIDED`. A void's request hash is over its path, so the same key sent to void a
 different hold is a reused key. Every hold request needs an `Idempotency-Key` and gets the same replay, reuse and
 in-flight answers as a transfer; a key is one request whatever the endpoint, so a transfer's key can't be reused for a
@@ -218,7 +220,7 @@ meaning changes the hash. Headers other than the key do not count.
 | 409 | `HOLD_NOT_ACTIVE`, `HOLD_EXPIRED`, `ALREADY_REVERSED` | State conflict | yes |
 | 409 | `EXTERNAL_REF_TAKEN` | Account creation: the tenant already has an account with this `external_ref` | no |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | Same key, different payload | no |
-| 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `ACCOUNT_NOT_ACTIVE`, `SAME_ACCOUNT` | Business rejection | yes |
+| 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `ACCOUNT_NOT_ACTIVE`, `SAME_ACCOUNT`, `AMOUNT_EXCEEDS_HOLD` | Business rejection | yes |
 | 500 | `INTERNAL` | Includes a CHECK violation, which means the code missed a rule the database caught | no |
 | 503 | `TRY_AGAIN` | Retries ran out, or the database is unavailable | no |
 
@@ -348,7 +350,11 @@ reads the hold without a lock to learn its account, locks both accounts in ascen
 `UPDATE … WHERE status = 'ACTIVE' AND expires_at > clock_timestamp()`. One statement then releases the whole hold and
 debits the captured amount, so the CHECK never sees a half-way state; a partial capture returns the rest to available
 funds. Void and the expiry sweeper flip the hold the same way and release it. Capture needs both accounts `ACTIVE`;
-void and expiry always work, because releasing a hold moves no money.
+void and expiry always work, because releasing a hold moves no money. Every rule that can refuse a capture is checked
+on the locked rows before the flip, because a refusal commits (it's stored with the key) and must find nothing
+written. When the flip updates nothing, the hold is read again under the account lock to say why: already resolved
+(`409 HOLD_NOT_ACTIVE`) or past its deadline (`409 HOLD_EXPIRED`). Every path that ends a hold locks its account
+first, so that second read can't be overtaken.
 
 **Reversals.** A new `REVERSAL` transaction whose entries negate the original's, on the same accounts.
 `ON CONFLICT (reverses_transaction_id) DO NOTHING RETURNING id` returns no row for a second reversal, and the service

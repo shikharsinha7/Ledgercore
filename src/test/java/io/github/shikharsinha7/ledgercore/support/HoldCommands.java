@@ -1,6 +1,7 @@
 package io.github.shikharsinha7.ledgercore.support;
 
 import io.github.shikharsinha7.ledgercore.holds.AuthorizeHold;
+import io.github.shikharsinha7.ledgercore.holds.CaptureHold;
 import io.github.shikharsinha7.ledgercore.holds.VoidHold;
 import java.util.UUID;
 
@@ -21,6 +22,16 @@ public final class HoldCommands {
     /** A request with this key: send it twice to retry it. */
     public static AuthorizeHold authorize(UUID tenant, String key, long account, long amountMinor) {
         return new AuthorizeHold(tenant, key, account, amountMinor, LedgerFixtures.INR, ONE_HOUR);
+    }
+
+    /** A new request (fresh key) to capture the whole hold into {@code toAccount}. */
+    public static CaptureHold capture(UUID tenant, UUID holdId, long toAccount) {
+        return new CaptureHold(tenant, TransferCommands.newKey(), holdId, toAccount, null);
+    }
+
+    /** A new request (fresh key) to capture {@code amountMinor} of the hold into {@code toAccount}. */
+    public static CaptureHold capture(UUID tenant, UUID holdId, long toAccount, long amountMinor) {
+        return new CaptureHold(tenant, TransferCommands.newKey(), holdId, toAccount, amountMinor);
     }
 
     public static VoidHold voidHold(UUID tenant, UUID holdId) {
