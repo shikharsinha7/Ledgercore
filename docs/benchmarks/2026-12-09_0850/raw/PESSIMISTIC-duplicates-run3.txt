@@ -1,0 +1,9 @@
+ Container ledgercore-k6-run-09eacbd8c69f Creating 
+ Container ledgercore-k6-run-09eacbd8c69f Created 
+PESSIMISTIC duplicates: 32 VUs for 60 s over 1000 accounts (run3)
+  posted 26684 (444.7/s), refused 0, 503 0, replayed 53368, wrong 0
+  transfer latency: p50 18.2 ms, p99 79.2 ms
+  failed attempts: serialization 0, optimistic 0, lock timeouts 0, deadlocks 0; gave up 0
+  reconciliation findings afterwards: 0
+COLUMNS,strategy,shape,vus,seconds,accounts,label,posted,posted_per_s,refused,try_again,replayed,wrong,p50_ms,p99_ms,serialization_failures,optimistic_conflicts,lock_timeouts,deadlocks,retry_exhausted,reconciliation_findings
+RESULT,PESSIMISTIC,duplicates,32,60,1000,run3,26684,444.7,0,0,53368,0,18.2,79.2,0,0,0,0,0,0

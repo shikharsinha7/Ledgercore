@@ -1,0 +1,113 @@
+ Image grafana/k6:2.4.0 Pulling 
+ 4f4fb700ef54 Pulling fs layer 0B
+ b46f6d67c0bc Pulling fs layer 0B
+ 2fdc73d4d0db Pulling fs layer 0B
+ 4f4fb700ef54 Already exists 0B
+ 2fdc73d4d0db Downloading 1.049MB
+ 2fdc73d4d0db Downloading 1.049MB
+ b46f6d67c0bc Download complete 0B
+ 2fdc73d4d0db Downloading 2.097MB
+ b46f6d67c0bc Extracting 1B
+ 2fdc73d4d0db Downloading 3.146MB
+ b46f6d67c0bc Extracting 1B
+ 2fdc73d4d0db Downloading 3.146MB
+ b46f6d67c0bc Extracting 1B
+ 2fdc73d4d0db Downloading 4.194MB
+ b46f6d67c0bc Extracting 1B
+ 2fdc73d4d0db Downloading 4.194MB
+ b46f6d67c0bc Extracting 1B
+ 2fdc73d4d0db Downloading 5.243MB
+ b46f6d67c0bc Extracting 1B
+ 2fdc73d4d0db Downloading 5.243MB
+ b46f6d67c0bc Extracting 1B
+ 2fdc73d4d0db Downloading 6.291MB
+ b46f6d67c0bc Extracting 1B
+ 2fdc73d4d0db Downloading 6.291MB
+ b46f6d67c0bc Extracting 1B
+ 2fdc73d4d0db Downloading 7.34MB
+ b46f6d67c0bc Extracting 1B
+ 2fdc73d4d0db Downloading 7.34MB
+ b46f6d67c0bc Extracting 1B
+ 2fdc73d4d0db Downloading 8.389MB
+ b46f6d67c0bc Extracting 2B
+ 2fdc73d4d0db Downloading 8.389MB
+ b46f6d67c0bc Extracting 2B
+ 2fdc73d4d0db Downloading 9.437MB
+ b46f6d67c0bc Extracting 2B
+ 2fdc73d4d0db Downloading 9.437MB
+ b46f6d67c0bc Extracting 2B
+ 2fdc73d4d0db Downloading 10.49MB
+ b46f6d67c0bc Extracting 2B
+ 2fdc73d4d0db Downloading 10.49MB
+ b46f6d67c0bc Extracting 2B
+ 2fdc73d4d0db Downloading 10.49MB
+ b46f6d67c0bc Extracting 2B
+ 2fdc73d4d0db Downloading 11.53MB
+ b46f6d67c0bc Extracting 2B
+ 2fdc73d4d0db Downloading 11.53MB
+ b46f6d67c0bc Extracting 2B
+ 2fdc73d4d0db Downloading 12.58MB
+ b46f6d67c0bc Pull complete 0B
+ 2fdc73d4d0db Downloading 12.58MB
+ 44136fa355b3 Already exists 0B
+ 2fdc73d4d0db Downloading 12.58MB
+ 2fdc73d4d0db Downloading 13.63MB
+ 2fdc73d4d0db Downloading 13.63MB
+ 598ab8121a35 Download complete 0B
+ 2fdc73d4d0db Downloading 14.68MB
+ 2fdc73d4d0db Downloading 14.68MB
+ 2fdc73d4d0db Downloading 15.73MB
+ 2fdc73d4d0db Downloading 16.78MB
+ 2fdc73d4d0db Downloading 16.78MB
+ 2fdc73d4d0db Downloading 17.83MB
+ 2fdc73d4d0db Downloading 17.83MB
+ 2fdc73d4d0db Downloading 17.83MB
+ 2fdc73d4d0db Downloading 18.87MB
+ 2fdc73d4d0db Downloading 18.87MB
+ 2fdc73d4d0db Downloading 19.92MB
+ 2fdc73d4d0db Downloading 19.92MB
+ 2fdc73d4d0db Downloading 20.97MB
+ 2fdc73d4d0db Downloading 20.97MB
+ 2fdc73d4d0db Downloading 22.02MB
+ 2fdc73d4d0db Downloading 22.02MB
+ 2fdc73d4d0db Downloading 23.07MB
+ 2fdc73d4d0db Downloading 23.07MB
+ 2fdc73d4d0db Downloading 24.12MB
+ 2fdc73d4d0db Downloading 24.12MB
+ 2fdc73d4d0db Downloading 25.17MB
+ 2fdc73d4d0db Downloading 25.17MB
+ 2fdc73d4d0db Downloading 25.17MB
+ 2fdc73d4d0db Downloading 26.21MB
+ 2fdc73d4d0db Downloading 26.21MB
+ 2fdc73d4d0db Downloading 27.26MB
+ 2fdc73d4d0db Downloading 27.26MB
+ 2fdc73d4d0db Downloading 28.31MB
+ 2fdc73d4d0db Downloading 28.31MB
+ 2fdc73d4d0db Downloading 28.31MB
+ 2fdc73d4d0db Downloading 29.36MB
+ 2fdc73d4d0db Downloading 29.36MB
+ 2fdc73d4d0db Downloading 30.41MB
+ 2fdc73d4d0db Downloading 30.41MB
+ 2fdc73d4d0db Downloading 31.46MB
+ 2fdc73d4d0db Downloading 32.19MB
+ 2fdc73d4d0db Download complete 0B
+ 2fdc73d4d0db Extracting 1B
+ 2fdc73d4d0db Extracting 1B
+ 2fdc73d4d0db Extracting 1B
+ 2fdc73d4d0db Extracting 1B
+ 2fdc73d4d0db Extracting 1B
+ 2fdc73d4d0db Extracting 1B
+ 2fdc73d4d0db Extracting 1B
+ 2fdc73d4d0db Extracting 1B
+ 2fdc73d4d0db Pull complete 0B
+ 4f4fb700ef54 Pull complete 0B
+ Image grafana/k6:2.4.0 Pulled 
+ Container ledgercore-k6-run-c6a15e8f6932 Creating 
+ Container ledgercore-k6-run-c6a15e8f6932 Created 
+PESSIMISTIC uniform: 32 VUs for 60 s over 1000 accounts (warmup)
+  posted 44162 (736.0/s), refused 0, 503 0, replayed 0, wrong 0
+  transfer latency: p50 39.2 ms, p99 111.0 ms
+  failed attempts: serialization 0, optimistic 0, lock timeouts 0, deadlocks 0; gave up 0
+  reconciliation findings afterwards: 0
+COLUMNS,strategy,shape,vus,seconds,accounts,label,posted,posted_per_s,refused,try_again,replayed,wrong,p50_ms,p99_ms,serialization_failures,optimistic_conflicts,lock_timeouts,deadlocks,retry_exhausted,reconciliation_findings
+RESULT,PESSIMISTIC,uniform,32,60,1000,warmup,44162,736.0,0,0,0,0,39.2,111.0,0,0,0,0,0,0

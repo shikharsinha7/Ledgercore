@@ -1,0 +1,9 @@
+ Container ledgercore-k6-run-0ef3281f2a49 Creating 
+ Container ledgercore-k6-run-0ef3281f2a49 Created 
+PESSIMISTIC duplicates: 32 VUs for 60 s over 1000 accounts (warmup)
+  posted 26077 (434.6/s), refused 0, 503 0, replayed 52154, wrong 0
+  transfer latency: p50 18.2 ms, p99 78.5 ms
+  failed attempts: serialization 0, optimistic 0, lock timeouts 0, deadlocks 0; gave up 0
+  reconciliation findings afterwards: 0
+COLUMNS,strategy,shape,vus,seconds,accounts,label,posted,posted_per_s,refused,try_again,replayed,wrong,p50_ms,p99_ms,serialization_failures,optimistic_conflicts,lock_timeouts,deadlocks,retry_exhausted,reconciliation_findings
+RESULT,PESSIMISTIC,duplicates,32,60,1000,warmup,26077,434.6,0,0,52154,0,18.2,78.5,0,0,0,0,0,0

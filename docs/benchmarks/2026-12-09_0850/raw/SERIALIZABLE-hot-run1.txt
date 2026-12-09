@@ -1,0 +1,9 @@
+ Container ledgercore-k6-run-6be6edc82c9d Creating 
+ Container ledgercore-k6-run-6be6edc82c9d Created 
+SERIALIZABLE hot: 32 VUs for 60 s over 1000 accounts (run1)
+  posted 13213 (220.2/s), refused 0, 503 3309, replayed 0, wrong 0
+  transfer latency: p50 26.9 ms, p99 647.5 ms
+  failed attempts: serialization 41523, optimistic 0, lock timeouts 0, deadlocks 0; gave up 3309
+  reconciliation findings afterwards: 0
+COLUMNS,strategy,shape,vus,seconds,accounts,label,posted,posted_per_s,refused,try_again,replayed,wrong,p50_ms,p99_ms,serialization_failures,optimistic_conflicts,lock_timeouts,deadlocks,retry_exhausted,reconciliation_findings
+RESULT,SERIALIZABLE,hot,32,60,1000,run1,13213,220.2,0,3309,0,0,26.9,647.5,41523,0,0,0,3309,0

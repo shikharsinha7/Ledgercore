@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W6.2a (the k6 benchmark, before its laptop run)   Last updated: 2026-12-09
+Project: LedgerCore   Step: W6.2 (benchmark results)   Last updated: 2026-12-09
 
 ## Checkpoint gates
 
@@ -10,7 +10,7 @@ Project: LedgerCore   Step: W6.2a (the k6 benchmark, before its laptop run)   La
 - [x] Invariant suite green on CI (runs #14 to #17, W3.1 to W3.4)
 - [x] Mutation checks: 5 of 5 mutants killed by the suite, each for the predicted reason (`MutantSuiteTest`, green on CI run #16)
 - [x] Crash test (`kill -9`) green (build sandbox, 8 Dec; nightly from now on; my laptop run is due at v1.0)
-- [ ] Benchmark table filled with my own laptop runs (date, config)
+- [x] Benchmark table filled with my own laptop runs (date, config): 9 Dec 2026, README "Benchmarks"
 - [ ] README + diagram + failure table + DECISIONS.md + SCALING.md
 - [ ] 60-second demo clip
 - [ ] I can answer every question in the interview kit without notes
@@ -49,8 +49,8 @@ Project: LedgerCore   Step: W6.2a (the k6 benchmark, before its laptop run)   La
 | W5.5 | `test(chaos): kill -9 mid-run, retry unknown requests, assert invariants` | done |
 | W6.1 | `feat(obs): Micrometer metrics, Prometheus scrape config and Grafana dashboard` | done |
 | W6.2a | `perf: k6 scenarios and a one-command benchmark script` | done |
-| W6.2 | `perf: k6 scenarios and benchmark results for uniform and hot-account traffic` | next: my laptop run, then its results |
-| W6.3 | `docs: README with diagram, failure table and benchmarks; DECISIONS and SCALING` | |
+| W6.2 | `perf: k6 scenarios and benchmark results for uniform and hot-account traffic` | done |
+| W6.3 | `docs: README with diagram, failure table and benchmarks; DECISIONS and SCALING` | next |
 | W6.4 | `chore: demo clip, repo description and topics; tag v1.0` | |
 
 ## Checks run
@@ -156,20 +156,24 @@ Project: LedgerCore   Step: W6.2a (the k6 benchmark, before its laptop run)   La
 | 2026-12-09 | Build sandbox | W6.2a: the SERIALIZABLE question (design.md section 7). Four probes, 30 s of uniform traffic, 32 clients, a fresh database each. Sandbox, not a benchmark | 200 accounts: 68 posted/s, 1,368 `503`s, `relation`-level `SIReadLock` on `accounts`. 200 accounts with `enable_seqscan = off`: 255/s, 126. 1,000 accounts: 341/s, 22, only page and row locks. 1,000 with sequential scans off: 383/s, none. Decided: the benchmark uses 1,000 accounts and nothing steers the planner (DECISIONS L-D-17) |
 | 2026-12-09 | Build sandbox | W6.2a: `load/bench.sh` end to end with 15-second runs and one measured run each (all three strategies and shapes, Kafka on) | every run finished; 0 wrong outcomes and every reconciliation CLEAN; `results.md` came out of `BenchmarkTable.java`. Its first versions failed: setup on a `503` while funding (now resent with the same key), the duplicates check on `jsonb` key order (now compares JSON values), and `SECONDS`, which bash already uses (now `RUN_SECONDS`) |
 | 2026-12-09 | Build sandbox | W6.2a: `./mvnw verify` in a clean folder with an empty Maven cache | 487 tests green, 1 skipped (`CrashTest`); no Java changed in this step |
+| 2026-12-09 | GitHub | W6.2a pushed as `4c8bd5f`; `main` compared with the W6.2a snapshot | identical |
+| 2026-12-09 | My laptop | `./load/bench.sh` at `4c8bd5f`, defaults (32 VUs, 60 s runs, a warm-up and 3 measured runs per strategy and shape, 1,000 accounts per run, Kafka on), 14:20 to 15:12 IST (the folder name is UTC: WSL runs on UTC) | done; the table is in the README, everything else in `docs/benchmarks/2026-12-09_0850/`. All 36 runs: 0 wrong outcomes and a clean reconciliation after each; 1,003,552 postings; 570,456 repeated keys answered with the stored answer. Checked in the build sandbox: `environment.txt` names `4c8bd5f` with no uncommitted changes, and `BenchmarkTable.java` rebuilds `results.md` from `results.csv` exactly |
+| 2026-12-09 | Build sandbox | W6.2: `./mvnw verify` in a clean folder with an empty Maven cache | 487 tests green, 1 skipped (`CrashTest`). A first attempt failed 288 tests at once with "Could not find a valid Docker environment": the sandbox's Docker daemon had stopped. Restarted, same commit, green |
 
 ## This step
 
-Done:      The benchmark, ready to run: three k6 scenarios (uniform, hot account, duplicates), `load/bench.sh` that
-           runs all of it with one command and records the machine, and `load/BenchmarkTable.java` that makes the
-           README's table. The SERIALIZABLE question is settled (1,000 accounts; the planner left alone). The nightly
-           runs at 02:17 IST.
-Next:      My laptop run: `./load/bench.sh`, about an hour, then send the results folder. W6.2 commits it with the
-           table filled in. Then W6.3: the README, SCALING.md, and the last DECISIONS entries.
-Blocked:   On my laptop run.
-Not run yet: CI for this commit; the benchmark on my laptop.
+Done:      The benchmark, run on my laptop and in the README: on uniform traffic PESSIMISTIC 813 posted/s, OPTIMISTIC
+           728, SERIALIZABLE 664 (medians); on a hot account 393, 230 and 209, with no `503`s for PESSIMISTIC and
+           18% and 21% of requests ending in `503` for the other two. No wrong outcome in any run.
+Next:      W6.3: the README rewritten to plan section 1.5, SCALING.md, and DECISIONS L-D-1, L-D-14 and L-D-15 (which
+           now has its hot-account rows).
+Blocked:   Nothing.
+Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
            crash variant, webhooks on TaskRelay). The k6 scripts stay, because the benchmark table needs them.
            Webhook endpoints can't be listed, changed or rotated through the API (design.md section 6). API keys
            have no expiry or scopes. The plan's one-JSON-line-per-request log (plan 2.15) is not built: the metrics
            answer "how many and how fast", and a request log with a trace id would need tracing set up; the rule that
            keys and secrets are never logged stays. No Alertmanager: alerts show on Prometheus's /alerts page only.
+           The benchmark ran at 32 VUs with plenty of money in every account; the plan's 8, 16 and 64 VUs and its
+           scarce-funds runs were cut to keep it to an hour (the randomized suite already covers scarce funds).

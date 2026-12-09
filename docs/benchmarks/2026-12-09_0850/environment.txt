@@ -1,0 +1,30 @@
+date: 2026-12-09T08:52:00+00:00
+commit: 4c8bd5fbe04666a7d398cd68e574e891b30e47c3
+settings: VUS=32 RUN_SECONDS=60 RUNS=3 ACCOUNTS=1000
+strategies: PESSIMISTIC OPTIMISTIC SERIALIZABLE; shapes: uniform hot duplicates
+cpu: 12th Gen Intel(R) Core(TM) i7-1260P
+cpus visible here: 6
+               total        used        free      shared  buff/cache   available
+Mem:           7.8Gi       1.0Gi       2.9Gi        49Mi       4.0Gi       6.7Gi
+kernel: Linux 6.18.33.1-microsoft-standard-WSL2
+WSL version: 2.7.8.0
+Kernel version: 6.18.33.1-1
+WSLg version: 1.0.73.2
+docker server: 29.6.2
+docker: 6 CPUs, 8327917568 bytes of memory
+containers (limits, images, JVM options):
+  app:
+    cpus: 2
+      JAVA_TOOL_OPTIONS: -Xmx384m
+    mem_limit: "671088640"
+  kafka:
+    image: apache/kafka:4.4.0
+    mem_limit: "805306368"
+  postgres:
+    cpus: 2
+    image: postgres:16.16
+    mem_limit: "536870912"
+  default:
+  pgdata:
+load generator: k6 in a container on the same machine as the app and the database
+postgres: deadlock_timeout=200, fsync=on, max_connections=100, shared_buffers=32768, synchronous_commit=on

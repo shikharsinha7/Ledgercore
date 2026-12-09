@@ -1,0 +1,9 @@
+ Container ledgercore-k6-run-9b70752e579f Creating 
+ Container ledgercore-k6-run-9b70752e579f Created 
+OPTIMISTIC hot: 32 VUs for 60 s over 1000 accounts (run2)
+  posted 13781 (229.7/s), refused 0, 503 3030, replayed 0, wrong 0
+  transfer latency: p50 19.2 ms, p99 582.4 ms
+  failed attempts: serialization 0, optimistic 40831, lock timeouts 0, deadlocks 0; gave up 3030
+  reconciliation findings afterwards: 0
+COLUMNS,strategy,shape,vus,seconds,accounts,label,posted,posted_per_s,refused,try_again,replayed,wrong,p50_ms,p99_ms,serialization_failures,optimistic_conflicts,lock_timeouts,deadlocks,retry_exhausted,reconciliation_findings
+RESULT,OPTIMISTIC,hot,32,60,1000,run2,13781,229.7,0,3030,0,0,19.2,582.4,0,40831,0,0,3030,0

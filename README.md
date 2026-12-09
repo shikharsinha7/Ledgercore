@@ -17,8 +17,8 @@ and marking it sent only once Kafka has acknowledged it (with Kafka down, events
 consumer that handles each event exactly once however many copies Kafka delivers, and signed deliveries to tenants'
 URLs, retried with growing waits and given up after 10 failures; API keys, stored only as SHA-256 hashes; and a crash
 test that kills the app with `SIGKILL` again and again while transfers run, then finds the ledger exactly right. Week
-6 so far: Prometheus metrics, alert rules and a Grafana dashboard, and the k6 benchmark, ready for its laptop run.
-Next: the numbers, the scaling notes, the demo.
+6 so far: Prometheus metrics, alert rules and a Grafana dashboard, and the benchmark, run on my laptop. Next: the
+scaling notes and the demo.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
@@ -208,33 +208,53 @@ directions between two accounts, fifty debits against one balance, and a freeze 
 
 ## Benchmarks
 
-Not measured yet: the table gets my own laptop's numbers, and nothing else. It compares the three strategies on two
-kinds of traffic: uniform (each transfer between two accounts picked at random) and a hot account (half of all
-transfers involve one account).
+The three strategies on two kinds of traffic: uniform (each transfer between two accounts picked at random) and a hot
+account (half of all transfers involve one account). Measured on my laptop on 9 Dec 2026, at commit `4c8bd5f`:
+Intel i7-1260P, 16 GB, Windows with WSL2 (6 CPUs and 8 GB for Docker); the app and PostgreSQL limited to 2 CPUs
+each; k6 on the same machine. 32 virtual users, 60 s per run, 1,000 accounts per run, Kafka running. Each cell is the
+median of three runs, with the lowest and highest in brackets.
 
-| Strategy | Traffic | VUs | Posted/s | p50 ms | p99 ms | Failed attempts | 503s | Wrong outcomes | Runs |
-|---|---|---|---|---|---|---|---|---|---|
-| PESSIMISTIC | uniform | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | 3 |
-| OPTIMISTIC | uniform | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | 3 |
-| SERIALIZABLE | uniform | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | 3 |
-| PESSIMISTIC | hot | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | 3 |
-| OPTIMISTIC | hot | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | 3 |
-| SERIALIZABLE | hot | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | 3 |
+| Strategy | Traffic | Posted/s | p50 ms | p99 ms | Failed attempts | 503s | Wrong outcomes | Runs |
+|---|---|---|---|---|---|---|---|---|
+| PESSIMISTIC | uniform | 812.9 (773.5-815.1) | 33.1 (31.9-34.2) | 93.0 (91.6-105.1) | 0 | 0 | 0 | 3 |
+| OPTIMISTIC | uniform | 728.1 (709.8-786.5) | 39.7 (35.4-41.2) | 115.4 (108.5-117.0) | 1,785 | 0 | 0 | 3 |
+| SERIALIZABLE | uniform | 664.2 (651.1-723.5) | 44.0 (38.7-44.6) | 134.5 (133.9-147.2) | 2,866 | 24 | 0 | 3 |
+| PESSIMISTIC | hot | 393.1 (368.2-406.3) | 58.1 (57.3-61.1) | 411.1 (407.0-471.4) | 0 | 0 | 0 | 3 |
+| OPTIMISTIC | hot | 230.3 (229.7-235.6) | 19.3 (19.2-19.6) | 593.4 (582.4-614.2) | 40,831 | 3,033 | 0 | 3 |
+| SERIALIZABLE | hot | 209.1 (175.7-220.2) | 31.4 (26.9-35.4) | 647.5 (588.2-1469.7) | 41,374 | 3,291 | 0 | 3 |
 
-**Run it:** `./load/bench.sh` (about an hour). For each strategy it starts from an empty database with Kafka running,
+What it shows:
+
+- **Row locks came out ahead on both kinds of traffic:** a little on uniform traffic (PESSIMISTIC's slowest run was
+  slower than OPTIMISTIC's fastest), a lot on the hot account. With conflicts rare, a lock costs a wait that almost
+  never happens, while OPTIMISTIC and SERIALIZABLE still pay for the conflicts that do: every failed attempt is a
+  rolled-back transaction and a retry.
+- **On a hot account the difference is failures, not speed.** PESSIMISTIC queues on the hot row and every request
+  gets an answer. OPTIMISTIC and SERIALIZABLE retried about three times per posting, and about a fifth of their
+  requests (18% and 21%) used up 8 attempts or 3 s and got `503`.
+- **A good median can hide that.** OPTIMISTIC had the lowest p50 on the hot account, because requests that miss the
+  hot row never wait; p99 and the `503`s show the rest.
+- **Nothing came out wrong.** Over all 36 runs, warm-ups and the duplicates check included: 1,003,552 postings,
+  570,456 repeats of a key that got the stored answer back, and a clean reconciliation of the whole ledger after every
+  run.
+
+All of it, raw output included, is in [docs/benchmarks/2026-12-09_0850](docs/benchmarks/2026-12-09_0850/).
+
+**Run it again:** `./load/bench.sh` (about an hour). For each strategy it starts from an empty database with Kafka running,
 restarts the app on that strategy, and for each kind of traffic runs [k6](load/k6/) once to warm up (thrown away) and
 three times for the table: 32 virtual users sending transfers back to back for 60 s, each run over 1,000 accounts of
 its own. It writes the machine's details, every run's raw output, a CSV and the table to `docs/benchmarks/`.
 
 **How to read it:** posted/s counts new postings only. p50 and p99 are over every transfer request, refusals and
 `503`s included, so a request that retried for 3 s and gave up is in p99. Failed attempts are the app's own counts
-(serialization failures, optimistic conflicts, lock timeouts, deadlocks), each followed by a retry or a `503`. Wrong
-outcomes are answers that shouldn't happen (a `500`, a replay that differs) plus whatever a reconciliation of the whole
-ledger finds after the run; any number but 0 there would make the row meaningless. Each cell is the median of the three
-runs, with the lowest and highest in brackets.
+(serialization failures, optimistic conflicts, lock timeouts, deadlocks), each followed by a retry or a `503`; a
+lock wait isn't a failed attempt, which is why PESSIMISTIC shows 0. Failed attempts and `503`s are per run (the median
+of the three). Wrong outcomes are answers that shouldn't happen (a `500`, a replay that differs) plus whatever a
+reconciliation of the whole ledger finds after the run, over all three runs; any number but 0 there would make the
+row meaningless.
 
-**Caveats:** one laptop; k6 runs on it too, competing with the app and the database for the same CPUs, so the numbers
-are conservative and only compare with each other. The app has 2 CPUs and 640 MB, PostgreSQL 2 CPUs and 512 MB
+**Caveats:** one laptop, one afternoon; k6 runs on it too, competing with the app and the database for the same CPUs,
+so the numbers are conservative and only compare with each other. The app has 2 CPUs and 640 MB, PostgreSQL 2 CPUs and 512 MB
 (docker-compose.yml). 1,000 accounts and not fewer: with a tiny accounts table PostgreSQL reads it with a sequential
 scan, which under SERIALIZABLE locks the whole table for reading and makes most concurrent transfers conflict
 (DECISIONS L-D-17 has the numbers). `duplicates.js` checks that a key sent three times under load gets the same answer
@@ -303,7 +323,7 @@ load/             the benchmark: the k6 scenarios, bench.sh that runs them all, 
   check and the connection (DNS rebinding) isn't stopped; production would send deliveries through an egress proxy.
 - The metrics endpoint is on the app's own port, open to anyone who can reach it. It holds counts, not tenant data;
   a real deployment would serve it on a separate management port that only Prometheus can reach.
-- Still to come in week 6: the benchmark numbers, scaling notes, and the demo clip.
+- Still to come in week 6: scaling notes and the demo clip.
 - Under SERIALIZABLE, a small accounts table makes almost every pair of concurrent transfers conflict, because
   PostgreSQL scans the whole table and locks it for reading. Money stays right, but more requests end in `503`. Real
   tables are big enough for the index, so nothing steers the planner; the benchmark uses 1,000 accounts for that

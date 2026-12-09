@@ -1,0 +1,9 @@
+ Container ledgercore-k6-run-277580b23b93 Creating 
+ Container ledgercore-k6-run-277580b23b93 Created 
+SERIALIZABLE duplicates: 32 VUs for 60 s over 1000 accounts (run2)
+  posted 21971 (366.2/s), refused 0, 503 33, replayed 43828, wrong 0
+  transfer latency: p50 22.8 ms, p99 101.3 ms
+  failed attempts: serialization 2130, optimistic 0, lock timeouts 0, deadlocks 0; gave up 33
+  reconciliation findings afterwards: 0
+COLUMNS,strategy,shape,vus,seconds,accounts,label,posted,posted_per_s,refused,try_again,replayed,wrong,p50_ms,p99_ms,serialization_failures,optimistic_conflicts,lock_timeouts,deadlocks,retry_exhausted,reconciliation_findings
+RESULT,SERIALIZABLE,duplicates,32,60,1000,run2,21971,366.2,0,33,43828,0,22.8,101.3,2130,0,0,0,33,0
