@@ -18,6 +18,7 @@ import io.github.shikharsinha7.ledgercore.posting.KeyedRequests;
 import io.github.shikharsinha7.ledgercore.posting.KeyedRequests.Outcome;
 import io.github.shikharsinha7.ledgercore.posting.PostedTransaction;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult;
+import io.github.shikharsinha7.ledgercore.posting.RequestKind;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -74,7 +75,7 @@ public class ReversalService {
      * </ol>
      */
     public PostingResult reverse(ReverseTransaction command) {
-        return requests.run(command.keyed(), "reversal", () -> {
+        return requests.run(command.keyed(), RequestKind.REVERSAL, () -> {
             Optional<Header> found = journal.findHeader(command.tenantId(), command.originalId());
             if (found.isEmpty()) {
                 return Outcome.refused(TRANSACTION_NOT_FOUND, "transaction " + command.originalId() + " was not found");

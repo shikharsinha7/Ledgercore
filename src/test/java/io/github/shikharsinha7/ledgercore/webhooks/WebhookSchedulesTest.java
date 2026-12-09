@@ -25,7 +25,7 @@ class WebhookSchedulesTest {
                 }
             })
             .withBean(DeliveryDispatcher.class, () -> new DeliveryDispatcher(null, null, 1, Duration.ZERO,
-                    Duration.ZERO) {
+                    Duration.ZERO, null) {
                 @Override
                 public int dispatchDue() {
                     dispatches.incrementAndGet();

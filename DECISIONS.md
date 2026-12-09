@@ -336,3 +336,32 @@ endpoints for little gain. The tests run the scripts as written (`OpsScripts`), 
 Costs: a leaked database dump lets nobody in (hashes only), but a leaked key works until revoked; there's no expiry.
 Revisit if: keys needed scopes or expiry, or tenants needed to manage their own keys; then an admin API, with its
 own audit trail.
+
+## L-D-25  Metrics: counted where the outcome is known, alert counters born at 0, gauges read on scrape  (recorded 2026-12-09)
+
+Question: where do the metrics get counted, and what do they look like to Prometheus?
+Options for where: A. In each strategy and service, wherever a failure is caught. B. In `RetryLoop`, which every
+transfer, hold and reversal request passes through, and which sees every failed attempt and every result. Options for
+the outcome: C. A counter per answer (`ledger_idempotent_replays_total`, `ledger_idempotency_mismatch_total`, ...), as
+the plan sketched. D. One counter, `ledger_requests_total{request, outcome}`, whose outcome is the API's code.
+Chosen: B and D, with every name in one class, `config/LedgerMetrics`.
+Why: B is one place to count, so a new strategy can't forget to; it already classifies each failure by SQLSTATE for the
+retry decision. D gives each fact one series: a replay is `outcome="REPLAYED"`, a stored refusal is its code, and holds
+and reversals use the same counter with a different `request`. Latency comes from Spring Boot's own
+`http_server_requests_seconds`, with bucket edges from 5 ms to 5 s set in application.yml, instead of a second timer.
+Two details matter for alerts. The counters that must stay 0 (deadlocks, CHECK violations, lock timeouts, dead webhook
+attempts) are created at 0 when the app starts: Micrometer otherwise creates a counter at its first increment, and a
+series whose first sample is already 1 shows no `increase()`, so the alert would miss the first deadlock.
+`ops/prometheus/alerts.test.yml` shows both cases with promtool. And the outbox gauges query the database when
+Prometheus scrapes (two indexed queries every 5 s) rather than from a timer, so they're never stale; a scrape that
+can't reach the database shows no value instead of an old one.
+Renamed from the plan: `ledger_optimistic_retries_total` is `ledger_optimistic_conflicts_total` (it counts conflicts,
+some of which end in a 503, not retries), the webhook counter is `ledger_webhook_attempts_total{result}` (attempts,
+not deliveries), and reconciliation reports `ledger_reconciliation_findings` next to the planned drift-accounts gauge,
+because a missing event or an unbalanced journal names no account and the alert must still fire.
+`MetricsTest.everyMetricTheDocsNameExists` checks every name docs/failure-modes.md and design.md use.
+Costs: the sweeper and the webhook intake count after COMMIT, so a batch that rolls back isn't counted and is
+counted when it comes again. The tests can't tell that apart from counting just before COMMIT, because none makes a
+COMMIT itself fail there; the two mutants that move the count survive, as predicted (STATUS, W6.1).
+Revisit if: several app instances ran, which needs no change (Prometheus sums them), or the outbox grew large enough
+that counting it on every scrape showed up in the database's load.

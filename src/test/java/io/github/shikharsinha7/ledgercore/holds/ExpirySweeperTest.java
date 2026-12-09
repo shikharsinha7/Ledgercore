@@ -7,6 +7,7 @@ import static io.github.shikharsinha7.ledgercore.support.TransferCommands.transf
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.shikharsinha7.ledgercore.LedgerIntegrationTest;
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Posted;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Succeeded;
 import io.github.shikharsinha7.ledgercore.posting.TransferService;
@@ -15,6 +16,7 @@ import io.github.shikharsinha7.ledgercore.support.HeldLock;
 import io.github.shikharsinha7.ledgercore.support.LedgerChecks;
 import io.github.shikharsinha7.ledgercore.support.LedgerFixtures;
 import io.github.shikharsinha7.ledgercore.support.LockWaits;
+import io.github.shikharsinha7.ledgercore.support.Meters;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -44,6 +46,8 @@ class ExpirySweeperTest {
     PostgreSQLContainer postgres;
     @Autowired
     JsonMapper json;
+    @Autowired
+    LedgerMetrics metrics;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private Db owner;
@@ -98,10 +102,13 @@ class ExpirySweeperTest {
         moveDeadlineToThePast(captured);
         moveDeadlineToThePast(voided);
 
+        double expiredBefore = expiredCount();
+
         assertThat(sweeper.expire(notDue)).isFalse();
         assertThat(sweeper.expire(captured)).isFalse();
         assertThat(sweeper.expire(voided)).isFalse();
         assertThat(sweeper.expire(UUID.randomUUID())).isFalse();
+        assertThat(expiredCount()).isEqualTo(expiredBefore);
         assertThat(status(notDue)).isEqualTo("ACTIVE");
         assertThat(status(captured)).isEqualTo("CAPTURED");
         assertThat(status(voided)).isEqualTo("VOIDED");
@@ -149,14 +156,46 @@ class ExpirySweeperTest {
         UUID hold = authorized(600);
         moveDeadlineToThePast(hold);
 
+        // The counter must match what each pass committed: other tenants' due holds may expire too (the database
+        // is shared), but the locked hold's rolled-back transaction must not be counted.
         try (HeldLock lock = HeldLock.onAccount(postgres, alice)) {
-            sweeper.sweep();
+            double before = expiredCount();
+            int firstPass = sweeper.sweep();
             assertThat(status(hold)).isEqualTo("ACTIVE");
+            assertThat(expiredCount() - before).isEqualTo(firstPass);
         }
-        sweeper.sweep();
+        double before = expiredCount();
+        int secondPass = sweeper.sweep();
 
         assertThat(status(hold)).isEqualTo("EXPIRED");
+        assertThat(secondPass).isGreaterThanOrEqualTo(1);
+        assertThat(expiredCount() - before).isEqualTo(secondPass);
         assertThat(checks.inconsistencies(tenant)).isEmpty();
+    }
+
+    /**
+     * L-F-12 in the sweeper: a release the CHECK refuses (held money that isn't there) is a bug. The pass logs it and
+     * goes on, and the canary counter moves, as it does for a request.
+     */
+    @Test
+    void aReleaseTheCheckRefusesIsCountedAsACheckViolation() {
+        UUID hold = authorized(600);
+        moveDeadlineToThePast(hold);
+        owner.jdbc().sql("UPDATE accounts SET held_minor = 0 WHERE id = :id").param("id", alice).update();
+        double before = Meters.count(metrics.registry(), "ledger.check.violation");
+
+        try {
+            sweeper.sweep();
+
+            assertThat(status(hold)).isEqualTo("ACTIVE");
+            assertThat(Meters.count(metrics.registry(), "ledger.check.violation") - before).isEqualTo(1);
+        } finally {
+            owner.jdbc().sql("UPDATE accounts SET held_minor = 600 WHERE id = :id").param("id", alice).update();
+        }
+    }
+
+    private double expiredCount() {
+        return Meters.count(metrics.registry(), "ledger.holds.expired");
     }
 
     private UUID authorized(long amount) {

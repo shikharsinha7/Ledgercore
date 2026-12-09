@@ -19,6 +19,7 @@ import io.github.shikharsinha7.ledgercore.posting.KeyedRequests;
 import io.github.shikharsinha7.ledgercore.posting.KeyedRequests.Outcome;
 import io.github.shikharsinha7.ledgercore.posting.PostedTransaction;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult;
+import io.github.shikharsinha7.ledgercore.posting.RequestKind;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -63,7 +64,7 @@ public class HoldService {
      * 201 with the hold.
      */
     public PostingResult authorize(AuthorizeHold command) {
-        return requests.run(command.keyed(), "hold authorize", () -> {
+        return requests.run(command.keyed(), RequestKind.HOLD_AUTHORIZE, () -> {
             List<AccountRow> locked = accounts.lockInIdOrder(command.tenantId(), List.of(command.accountId()));
             if (locked.isEmpty()) {
                 return Outcome.refused(ACCOUNT_NOT_FOUND, "account " + command.accountId() + " was not found");
@@ -98,7 +99,7 @@ public class HoldService {
      * </ol>
      */
     public PostingResult capture(CaptureHold command) {
-        return requests.run(command.keyed(), "hold capture", () -> {
+        return requests.run(command.keyed(), RequestKind.HOLD_CAPTURE, () -> {
             Optional<HoldRow> found = holds.find(command.tenantId(), command.holdId());
             if (found.isEmpty()) {
                 return Outcome.refused(HOLD_NOT_FOUND, "hold " + command.holdId() + " was not found");
@@ -133,7 +134,7 @@ public class HoldService {
      * VOIDED.
      */
     public PostingResult voidHold(VoidHold command) {
-        return requests.run(command.keyed(), "hold void", () -> {
+        return requests.run(command.keyed(), RequestKind.HOLD_VOID, () -> {
             Optional<HoldRow> found = holds.find(command.tenantId(), command.holdId());
             if (found.isEmpty()) {
                 return Outcome.refused(HOLD_NOT_FOUND, "hold " + command.holdId() + " was not found");

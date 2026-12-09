@@ -4,12 +4,14 @@ import static io.github.shikharsinha7.ledgercore.support.TransferCommands.transf
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
 import io.github.shikharsinha7.ledgercore.config.Transactions;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Posted;
 import io.github.shikharsinha7.ledgercore.posting.TransferService;
 import io.github.shikharsinha7.ledgercore.reconcile.ReconciliationRepository.Run;
 import io.github.shikharsinha7.ledgercore.support.Db;
 import io.github.shikharsinha7.ledgercore.support.LedgerFixtures;
+import io.github.shikharsinha7.ledgercore.support.Meters;
 import io.github.shikharsinha7.ledgercore.support.OwnDatabase;
 import java.time.Duration;
 import java.time.Instant;
@@ -40,6 +42,7 @@ class ReconciliationJobTest {
     private LedgerFixtures ledger;
     private TransferService transfers;
     private ReconciliationJob job;
+    private LedgerMetrics metrics;
     private ReconciliationRepository runs;
     private UUID tenant;
     private long funding;
@@ -66,7 +69,8 @@ class ReconciliationJobTest {
         JdbcClient jdbc = JdbcClient.create(db.app());
         transfers = db.transfers();
         runs = new ReconciliationRepository(jdbc);
-        job = new ReconciliationJob(new Transactions(new DataSourceTransactionManager(db.app())), jdbc, runs);
+        metrics = LedgerMetrics.unregistered();
+        job = new ReconciliationJob(new Transactions(new DataSourceTransactionManager(db.app())), jdbc, runs, metrics);
 
         ledger = new LedgerFixtures(owner);
         tenant = ledger.newTenant();
@@ -144,6 +148,9 @@ class ReconciliationJobTest {
 
         assertThat(runs.findings(runId, null, 100)).extracting(Finding::kind, Finding::transactionId)
                 .containsExactly(tuple("MISSING_OUTBOX_EVENT", transfer));
+        // a finding that names no account: the drift-accounts gauge can't see it, the findings gauge can
+        assertThat(gauge("ledger.reconciliation.findings")).isEqualTo(1);
+        assertThat(gauge("ledger.reconciliation.drift.accounts")).isZero();
     }
 
     /** One entry's amount changed: the journal no longer sums to zero, and Alice's balance and chain disagree with it. */
@@ -156,6 +163,9 @@ class ReconciliationJobTest {
                 "JOURNAL_UNBALANCED null: stored 1, derived 0",
                 "BALANCE_MISMATCH " + alice + ": stored 800, derived 801",
                 "CHAIN_BREAK " + alice + ": stored 800, derived 801");
+        // three findings, one account: two of them are Alice's, and the global sum names none
+        assertThat(gauge("ledger.reconciliation.findings")).isEqualTo(3);
+        assertThat(gauge("ledger.reconciliation.drift.accounts")).isEqualTo(1);
     }
 
     /** A check that can't run ends the run FAILED, not CLEAN: no answer is not the same as a good answer. */
@@ -169,6 +179,33 @@ class ReconciliationJobTest {
         } finally {
             owner.jdbc().sql("GRANT SELECT ON holds TO ledger_app").update();
         }
+    }
+
+    /** The gauges describe the last run that checked something: set by drift, kept through a FAILED run, reset by CLEAN. */
+    @Test
+    void theGaugesDescribeTheLastFinishedRun() {
+        owner.jdbc().sql("UPDATE accounts SET balance_minor = balance_minor + 7 WHERE id = :id").param("id", bob)
+                .update();
+        job.run();
+        assertThat(gauge("ledger.reconciliation.findings")).isEqualTo(1);
+        assertThat(gauge("ledger.reconciliation.drift.accounts")).isEqualTo(1);
+
+        owner.jdbc().sql("REVOKE SELECT ON holds FROM ledger_app").update();
+        try {
+            job.run();
+        } finally {
+            owner.jdbc().sql("GRANT SELECT ON holds TO ledger_app").update();
+        }
+        assertThat(gauge("ledger.reconciliation.drift.accounts")).as("a FAILED run checked nothing").isEqualTo(1);
+
+        owner.jdbc().sql("UPDATE accounts SET balance_minor = balance_minor - 7 WHERE id = :id").param("id", bob)
+                .update();
+        job.run();
+        assertThat(gauge("ledger.reconciliation.findings")).isZero();
+        assertThat(gauge("ledger.reconciliation.drift.accounts")).isZero();
+        assertThat(Meters.count(metrics.registry(), "ledger.reconciliation.runs", "status", "DRIFT_FOUND")).isEqualTo(1);
+        assertThat(Meters.count(metrics.registry(), "ledger.reconciliation.runs", "status", "FAILED")).isEqualTo(1);
+        assertThat(Meters.count(metrics.registry(), "ledger.reconciliation.runs", "status", "CLEAN")).isEqualTo(1);
     }
 
     @Test
@@ -215,6 +252,10 @@ class ReconciliationJobTest {
         return runs.findings(runId, null, 100).stream()
                 .map(f -> f.kind() + " " + f.accountId() + ": stored " + f.storedValue() + ", derived " + f.derivedValue())
                 .toList();
+    }
+
+    private double gauge(String name) {
+        return Meters.gauge(metrics.registry(), name);
     }
 
     private void withJournalTriggersOff(String sql) {

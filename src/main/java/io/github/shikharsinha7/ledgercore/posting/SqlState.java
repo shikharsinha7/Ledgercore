@@ -15,6 +15,8 @@ public final class SqlState {
     public static final String DEADLOCK_DETECTED = "40P01";
     /** A lock wait passed {@code lock_timeout}. */
     public static final String LOCK_NOT_AVAILABLE = "55P03";
+    /** A CHECK constraint refused a write. Never retried: the code missed a rule the database enforces. */
+    public static final String CHECK_VIOLATION = "23514";
     /** A statement passed {@code statement_timeout} (or was cancelled). */
     public static final String QUERY_CANCELED = "57014";
     /** Class 08: the connection failed or couldn't be made. */

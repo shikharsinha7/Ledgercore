@@ -102,31 +102,33 @@ the test class and method that checks it, and `InvariantChecker` has one method 
 
 ## 5. Failure list
 
-`docs/failure-modes.md` (P6) adds the test for every row, or the reason a row has none.
+`docs/failure-modes.md` (P6) adds the test for every row, or the reason a row has none. The names under **How it is
+noticed** are Prometheus metrics, all defined in `config/LedgerMetrics` except Spring Boot's `http_server_*` and
+`hikaricp_*`; the alert rules are `ops/prometheus/alerts.yml` (W6.1).
 
 | ID | What goes wrong | What the system does | How it is noticed |
 |---|---|---|---|
-| L-F-1 | Client retries after a success | Replays the stored response; nothing new is posted | `ledger_idempotent_replays_total` |
+| L-F-1 | Client retries after a success | Replays the stored response; nothing new is posted | `ledger_requests_total{outcome="REPLAYED"}` |
 | L-F-2 | Client times out and retries without knowing the outcome | A fresh run if nothing committed, a replay if it did | Same counter |
-| L-F-3 | Same key, different payload | `422 IDEMPOTENCY_KEY_REUSED` | `ledger_idempotency_mismatch_total` |
-| L-F-4 | Several copies of one request arrive at once | One runs; the others wait on the key's primary key, then replay, or get `409` after `lock_timeout` | Replay and lock-timeout counters |
+| L-F-3 | Same key, different payload | `422 IDEMPOTENCY_KEY_REUSED` | `ledger_requests_total{outcome="IDEMPOTENCY_KEY_REUSED"}` |
+| L-F-4 | Several copies of one request arrive at once | One runs; the others wait on the key's primary key, then replay, or get `409` after `lock_timeout` | `ledger_requests_total{outcome="REQUEST_IN_PROGRESS"}`, `ledger_lock_timeout_total{stage="key"}` |
 | L-F-5 | App killed before commit | PostgreSQL rolls the whole transaction back: no key, no money moved | Client retries; nothing to repair |
-| L-F-6 | App killed after commit, before it answers | Money moved; the retry is a replay | Replay counter |
-| L-F-7 | PostgreSQL killed mid-load | Each transaction is committed whole or lost whole (WAL); clients see errors and retry | Connection errors. Test is Stretch, not built |
+| L-F-6 | App killed after commit, before it answers | Money moved; the retry is a replay | `ledger_requests_total{outcome="REPLAYED"}` |
+| L-F-7 | PostgreSQL killed mid-load | Each transaction is committed whole or lost whole (WAL); clients see errors and retry | `ledger_requests_total{outcome="TRY_AGAIN"}`, `hikaricp_connections_timeout_total`. Test is Stretch, not built |
 | L-F-8 | A→B and B→A at the same time | Ordered locks prevent the deadlock; if one happens anyway (a bug), `40P01` is retried and counted | `ledger_deadlocks_total` must stay 0 |
 | L-F-9 | Serialization failure under SERIALIZABLE | Retried with jittered backoff; `503` after the cap | `ledger_serialization_failures_total` |
-| L-F-10 | Optimistic version conflict | Retried; `503` after the cap | `ledger_optimistic_retries_total` |
-| L-F-11 | Lost update from read-modify-write in Java | Money created or destroyed. Only the test-only naive strategy does this | Reconciliation drift |
+| L-F-10 | Optimistic version conflict | Retried; `503` after the cap | `ledger_optimistic_conflicts_total` |
+| L-F-11 | Lost update from read-modify-write in Java | Money created or destroyed. Only the test-only naive strategy does this | `ledger_reconciliation_findings` > 0 |
 | L-F-12 | Two debits race for one balance | One gets `INSUFFICIENT_FUNDS`; the CHECK is the backstop | `ledger_check_violation_total` must stay 0 |
-| L-F-13 | Expiry races a capture or a void | Exactly one wins | Hold state counts |
-| L-F-14 | Capture of an expired hold | `409 HOLD_EXPIRED` | Counter |
-| L-F-15 | Kafka is down | Outbox rows pile up; the publisher retries; transfers are not affected | `ledger_outbox_unpublished`, oldest-age gauge |
-| L-F-16 | Publisher dies after the Kafka ack, before marking the row | The event is sent twice; the consumer dedupes | Duplicate counter |
-| L-F-17 | Webhook endpoint down or slow | Backoff, then `DEAD` after 10 attempts; postings unaffected | Delivery status counts |
+| L-F-13 | Expiry races a capture or a void | Exactly one wins | `ledger_requests_total{outcome="HOLD_NOT_ACTIVE"}` for the losers; `ledger_holds_expired_total` |
+| L-F-14 | Capture of an expired hold | `409 HOLD_EXPIRED` | `ledger_requests_total{outcome="HOLD_EXPIRED"}` |
+| L-F-15 | Kafka is down | Outbox rows pile up; the publisher retries; transfers are not affected | `ledger_outbox_unpublished`; `ledger_outbox_oldest_age_seconds` above 60 |
+| L-F-16 | Publisher dies after the Kafka ack, before marking the row | The event is sent twice; the consumer dedupes | `ledger_events_consumed_total{result="duplicate"}` |
+| L-F-17 | Webhook endpoint down or slow | Backoff, then `DEAD` after 10 attempts; postings unaffected | `ledger_webhook_attempts_total{result="failed"}`, and `{result="dead"}` going up |
 | L-F-18 | Someone replays or forges a webhook | HMAC signature with a timestamp the receiver checks | Signature failures at the receiver |
-| L-F-19 | Reconciliation finds drift | Run ends `DRIFT_FOUND` with one exception row per finding | `ledger_reconciliation_drift_accounts > 0` |
-| L-F-20 | Blocked duplicates exhaust the connection pool | Requests wait at most `connectionTimeout` (2 s), then fail fast | Hikari pending threads |
-| L-F-21 | Huge, zero, negative or malformed amount | `400 INVALID_AMOUNT` | Counter |
+| L-F-19 | Reconciliation finds drift | Run ends `DRIFT_FOUND` with one exception row per finding | `ledger_reconciliation_findings` > 0; `ledger_reconciliation_drift_accounts` says how many accounts |
+| L-F-20 | Blocked duplicates exhaust the connection pool | Requests wait at most `connectionTimeout` (2 s), then fail fast | `hikaricp_connections_pending` |
+| L-F-21 | Huge, zero, negative or malformed amount | `400 INVALID_AMOUNT` | `http_server_requests_seconds_count{status="400"}` |
 | L-F-22 | Request names another tenant's account | Behaves exactly like a missing account | — |
 | L-F-23 | App and database clocks disagree | Deadlines use the database's `clock_timestamp()` | — |
 | L-F-24 | Account frozen or closed while a request is in flight | PESSIMISTIC re-checks status after the lock; OPTIMISTIC's update guards `status = 'ACTIVE'`; SERIALIZABLE gets `40001` and the retry sees the new status. A freeze never bumps `version` | — |
@@ -171,7 +173,7 @@ token configured, every admin request is refused. Anything else is `401 UNAUTHEN
 | `GET /v1/webhook-deliveries?status=` | Delivery log, newest 100 first | – | 200 | week 5 |
 | `POST /admin/reconcile` | Start a reconciliation run | – | 202 | week 4 |
 | `GET /admin/reconciliation-runs/{id}` | Result and exceptions | – | 200 | week 4 |
-| `GET /actuator/health`, `/actuator/prometheus` | Operations | – | 200 | P2, week 6 |
+| `GET /actuator/health`, `/actuator/prometheus` | Operations | – | 200 | P2, W6.1 |
 
 **Holds.** `POST /v1/holds` takes `{account_id, amount_minor, currency, expires_in_seconds}`, all four required;
 `expires_in_seconds` is 60 to 604,800 (one minute to seven days), anything else is `400 INVALID_REQUEST`. It answers

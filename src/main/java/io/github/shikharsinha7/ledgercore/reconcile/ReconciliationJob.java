@@ -1,7 +1,9 @@
 package io.github.shikharsinha7.ledgercore.reconcile;
 
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
 import io.github.shikharsinha7.ledgercore.config.Transactions;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.slf4j.Logger;
@@ -22,7 +24,8 @@ import org.springframework.stereotype.Service;
  *   <li>stores the findings and ends the run CLEAN or DRIFT_FOUND, in a second transaction. If anything fails, the run
  *       ends FAILED instead.</li>
  * </ol>
- * Runs started through the API go to one background thread, one after another.
+ * Runs started through the API go to one background thread, one after another. Each finished run sets the
+ * reconciliation gauges ({@link LedgerMetrics#reconciliationFinished}).
  */
 @Service
 public class ReconciliationJob {
@@ -32,13 +35,16 @@ public class ReconciliationJob {
     private final Transactions transactions;
     private final JdbcClient jdbc;
     private final ReconciliationRepository runs;
+    private final LedgerMetrics metrics;
     private final ExecutorService background = Executors.newSingleThreadExecutor(
             Thread.ofPlatform().name("reconciliation").daemon().factory());
 
-    public ReconciliationJob(Transactions transactions, JdbcClient jdbc, ReconciliationRepository runs) {
+    public ReconciliationJob(Transactions transactions, JdbcClient jdbc, ReconciliationRepository runs,
+                             LedgerMetrics metrics) {
         this.transactions = transactions;
         this.jdbc = jdbc;
         this.runs = runs;
+        this.metrics = metrics;
     }
 
     /** Starts a run in the background and returns its id at once (the API answers 202 with it). */
@@ -58,11 +64,13 @@ public class ReconciliationJob {
     private void complete(long runId) {
         try {
             Snapshot snapshot = check();
+            String status = snapshot.findings().isEmpty() ? "CLEAN" : "DRIFT_FOUND";
             transactions.readCommitted().executeWithoutResult(transaction -> {
                 runs.addFindings(runId, snapshot.findings());
-                runs.finish(runId, snapshot.findings().isEmpty() ? "CLEAN" : "DRIFT_FOUND", snapshot.accountsChecked(),
-                        snapshot.findings().size());
+                runs.finish(runId, status, snapshot.accountsChecked(), snapshot.findings().size());
             });
+            metrics.reconciliationFinished(status, snapshot.findings().size(),
+                    accountsWithFindings(snapshot.findings()));
             if (!snapshot.findings().isEmpty()) {
                 log.warn("reconciliation run {} found {} problem(s) over {} accounts", runId,
                         snapshot.findings().size(), snapshot.accountsChecked());
@@ -70,7 +78,16 @@ public class ReconciliationJob {
         } catch (RuntimeException failure) {
             log.error("reconciliation run {} failed", runId, failure);
             runs.finish(runId, "FAILED", 0, 0);
+            metrics.reconciliationFinished("FAILED", 0, 0);
         }
+    }
+
+    /**
+     * How many different accounts the findings name. Findings about the whole ledger (the global sum) or about a
+     * transaction (a missing event) name no account; they count in the run's findings, not here.
+     */
+    static long accountsWithFindings(List<Finding> findings) {
+        return findings.stream().map(Finding::accountId).filter(Objects::nonNull).distinct().count();
     }
 
     /** Every check, in one read-only snapshot. */

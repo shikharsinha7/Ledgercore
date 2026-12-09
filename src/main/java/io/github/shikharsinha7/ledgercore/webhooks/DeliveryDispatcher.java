@@ -1,5 +1,7 @@
 package io.github.shikharsinha7.ledgercore.webhooks;
 
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics.AttemptResult;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -72,14 +74,16 @@ public class DeliveryDispatcher {
     private final int batchSize;
     private final Duration requestTimeout;
     private final Duration lease;
+    private final LedgerMetrics metrics;
 
     public DeliveryDispatcher(JdbcClient jdbc, WebhookUrls urls, int batchSize, Duration requestTimeout,
-                              Duration lease) {
+                              Duration lease, LedgerMetrics metrics) {
         this.jdbc = jdbc;
         this.urls = urls;
         this.batchSize = batchSize;
         this.requestTimeout = requestTimeout;
         this.lease = lease;
+        this.metrics = metrics;
         this.http = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(Duration.ofSeconds(2))
@@ -142,12 +146,14 @@ public class DeliveryDispatcher {
 
     /**
      * Records the attempt, if the delivery still has the attempt count the claim saw. Returns false when it didn't (the
-     * lease ran out and another dispatcher recorded an attempt first): this result is then dropped.
+     * lease ran out and another dispatcher recorded an attempt first): this result is then dropped, and not counted.
      */
     boolean record(Due delivery, Attempt attempt) {
         int failures = delivery.attempts() + 1;
         int updated;
+        AttemptResult result;
         if (attempt.delivered()) {
+            result = AttemptResult.DELIVERED;
             updated = jdbc.sql("""
                             UPDATE webhook_deliveries
                             SET status = 'DELIVERED', attempts = attempts + 1, delivered_at = clock_timestamp(),
@@ -158,6 +164,7 @@ public class DeliveryDispatcher {
                     .param("attempts", delivery.attempts()).update();
         } else {
             Optional<Duration> wait = DeliverySchedule.waitAfter(failures);
+            result = wait.isPresent() ? AttemptResult.FAILED : AttemptResult.DEAD;
             updated = jdbc.sql("""
                             UPDATE webhook_deliveries
                             SET attempts = attempts + 1, status = :status, last_status_code = :code,
@@ -169,10 +176,13 @@ public class DeliveryDispatcher {
                     .param("error", attempt.error().length() > 500 ? attempt.error().substring(0, 500) : attempt.error())
                     .param("wait", wait.map(Duration::toSeconds).orElse(0L))
                     .param("id", delivery.id()).param("attempts", delivery.attempts()).update();
-            if (wait.isEmpty()) {
+            if (wait.isEmpty() && updated == 1) {
                 log.warn("webhook delivery {} (event {}) is DEAD after {} failed attempts; last: {}", delivery.id(),
                         delivery.eventId(), failures, attempt.error());
             }
+        }
+        if (updated == 1) {
+            metrics.webhookAttempt(result);
         }
         return updated == 1;
     }

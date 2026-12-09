@@ -1,0 +1,14 @@
+# Prometheus for `docker compose --profile full`: scrapes the app every 5 s and evaluates the alerts in alerts.yml.
+# There is no Alertmanager, so a firing alert shows on http://localhost:9090/alerts and nowhere else.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: ledgercore
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["app:8080"]

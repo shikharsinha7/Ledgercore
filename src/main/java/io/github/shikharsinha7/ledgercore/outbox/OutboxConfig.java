@@ -1,15 +1,17 @@
 package io.github.shikharsinha7.ledgercore.outbox;
 
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
 import java.sql.DriverManager;
 import java.time.Duration;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.simple.JdbcClient;
 
 /**
- * The outbox publisher and the sink it sends to. The publisher connects with the app's own database settings
- * ({@code spring.datasource.*}, as {@code ledger_app}), but on a connection of its own, outside the pool: see
- * {@link OutboxPublisher} for why.
+ * The outbox publisher, the sink it sends to, and the backlog the outbox gauges read. The publisher connects with the
+ * app's own database settings ({@code spring.datasource.*}, as {@code ledger_app}), but on a connection of its own,
+ * outside the pool: see {@link OutboxPublisher} for why.
  */
 @Configuration(proxyBeanMethods = false)
 public class OutboxConfig {
@@ -37,6 +39,14 @@ public class OutboxConfig {
                            @Value("${ledger.events.kafka.partitions:3}") int partitions,
                            @Value("${ledger.events.kafka.replication-factor:1}") short replicationFactor) {
         return new KafkaTopic(bootstrapServers, topic, partitions, replicationFactor);
+    }
+
+    /** The backlog, behind the two outbox gauges. Every instance reports it, publisher or not: it's one table. */
+    @Bean
+    OutboxBacklog outboxBacklog(JdbcClient jdbc, LedgerMetrics metrics) {
+        OutboxBacklog backlog = new OutboxBacklog(jdbc);
+        metrics.watchOutbox(backlog::unpublished, backlog::oldestAgeSeconds);
+        return backlog;
     }
 
     @Bean(destroyMethod = "close")

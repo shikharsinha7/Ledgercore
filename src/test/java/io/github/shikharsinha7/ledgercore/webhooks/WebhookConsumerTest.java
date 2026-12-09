@@ -2,6 +2,7 @@ package io.github.shikharsinha7.ledgercore.webhooks;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
 import io.github.shikharsinha7.ledgercore.config.Transactions;
 import io.github.shikharsinha7.ledgercore.outbox.KafkaTopic;
 import io.github.shikharsinha7.ledgercore.support.Events;
@@ -54,7 +55,7 @@ class WebhookConsumerTest {
         db.empty();
         topic = new KafkaTopic(Kafka.bootstrapServers(), topicName, 3, (short) 1);
         intake = new EventIntake(new Transactions(new DataSourceTransactionManager(db.app())),
-                JdbcClient.create(db.app()));
+                JdbcClient.create(db.app()), LedgerMetrics.unregistered());
         tenant = new LedgerFixtures(db.owner()).newTenant();
         db.owner().jdbc().sql("INSERT INTO webhook_endpoints (id, tenant_id, url, secret) VALUES (:id, :t, 'https://a.example/h', 's')")
                 .param("id", UUID.randomUUID()).param("t", tenant).update();
@@ -89,7 +90,7 @@ class WebhookConsumerTest {
         produce(events);
         List<String> offered = Collections.synchronizedList(new ArrayList<>());
         AtomicInteger calls = new AtomicInteger();
-        EventIntake failsOnce = new EventIntake(null, null) {
+        EventIntake failsOnce = new EventIntake(null, null, null) {
             @Override
             public int record(List<String> messages) {
                 offered.addAll(messages);
@@ -120,7 +121,7 @@ class WebhookConsumerTest {
         String later = Events.posted(tenant);
         produce(List.of(later));
         List<String> offered = Collections.synchronizedList(new ArrayList<>());
-        EventIntake recording = new EventIntake(null, null) {
+        EventIntake recording = new EventIntake(null, null, null) {
             @Override
             public int record(List<String> messages) {
                 offered.addAll(messages);

@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W5.5 (crash test); week 5 done   Last updated: 2026-12-08
+Project: LedgerCore   Step: W6.1 (metrics, alerts, dashboard)   Last updated: 2026-12-09
 
 ## Checkpoint gates
 
@@ -47,7 +47,10 @@ Project: LedgerCore   Step: W5.5 (crash test); week 5 done   Last updated: 2026-
 | W5.3 | `feat(webhooks): consumer dedupe, signed deliveries, backoff and DEAD state` | done |
 | W5.4 | `feat(auth): API-key authentication with tenant scoping` | done |
 | W5.5 | `test(chaos): kill -9 mid-run, retry unknown requests, assert invariants` | done |
-| W6 | metrics and dashboard, k6, README and docs; tag `v1.0` | next |
+| W6.1 | `feat(obs): Micrometer metrics, Prometheus scrape config and Grafana dashboard` | done |
+| W6.2 | `perf: k6 scenarios and benchmark results for uniform and hot-account traffic` | next (the numbers come from my laptop) |
+| W6.3 | `docs: README with diagram, failure table and benchmarks; DECISIONS and SCALING` | |
+| W6.4 | `chore: demo clip, repo description and topics; tag v1.0` | |
 
 ## Checks run
 
@@ -137,20 +140,33 @@ Project: LedgerCore   Step: W5.5 (crash test); week 5 done   Last updated: 2026-
 | 2026-12-08 | Build sandbox | W5.5: `CrashTest` against `docker compose --profile events` (the W5.4 image), 4 kills | green in 103 s. Sandbox, not a benchmark: 4,879 transfer requests from 16 clients; 2,128 got no answer the first time (cut off, or sent while the app was down); sent again with their keys, 5 came back as replays (they had committed before the kill) and 2,123 ran fresh. Every 201 is exactly one transaction, no key has two, the customer total is unchanged, reconciliation `CLEAN`, all 4,899 events published and recorded by the consumer once |
 | 2026-12-08 | Build sandbox | W5.5: the crash test seen failing: the app rebuilt with its key check broken (every request treated as a new key), then the same test | red, as it should be: "a 201 is exactly the one transaction it names" failed for a key with two transactions, a transfer that had committed before a kill and was posted again on the retry |
 | 2026-12-08 | Build sandbox | W5.5: the harness's first version | green, but its numbers were wrong to quote: clients that got no answer retried at once, and with the app down 144,449 requests piled up, nearly all of which never reached it. Behind Compose a stopped app's port stays open (Docker's proxy holds it), so "refused" and "cut off" look the same to the client. Clients now pause 200 ms after any missing answer, and the report says "no answer" for both; only a replay proves a request had committed |
+| 2026-12-08 | GitHub Actions | CI runs #23 to #27 (W5.1 to W5.5), from my screenshots | green. #25 (W5.3): the `test` job passed, `docker-build` failed once after 25 s (its log needs a sign-in, so the cause is unread; the same commit's image built cleanly in the sandbox, and W5.3 changed neither the Dockerfile nor the pom) and passed on a rerun of the same commit |
+| 2026-12-09 | GitHub | W5.1 to W5.5 pushed; `main` compared with the W5.5 snapshot | identical |
+| 2026-12-09 | GitHub Actions | The first nightly run on W5.5 (its `crash-test` job has never run on GitHub) | not run yet when checked, at 01:20 IST, before its 02:00 slot; to read at W6.2 |
+| 2026-12-09 | Build sandbox | W6.1: `MetricsTest.everyMetricTheDocsNameExists` against the docs as they were | red, as it should be: it named exactly the three metrics the docs promised and the code doesn't have (`ledger_idempotent_replays_total`, `ledger_idempotency_mismatch_total`, `ledger_optimistic_retries_total`). The docs now use the real names |
+| 2026-12-09 | Build sandbox | W6.1: 28 code mutants (each counter's reason, stage and outcome; counters not created at 0; the gauges' rules; counted whether or not something happened; the outbox gauges, the strategy label, the latency buckets and the Prometheus registry each removed) | 26 of 28 caught. One survived at first: drift accounts counted once per finding instead of once per account; no test had two findings on one account. `ReconciliationJobTest.aJournalThatDoesNotSumToZeroIsReported` now checks the gauges (three findings, one account) and the mutant fails it. The 2 survivors were predicted: the sweeper and the webhook intake counting just before COMMIT instead of just after. They differ only when a COMMIT itself fails, which no test makes happen (DECISIONS L-D-25) |
+| 2026-12-09 | Build sandbox | W6.1: `promtool check config` and `promtool test rules ops/prometheus/alerts.test.yml` (the new CI job); then 3 rule mutants (the deadlock rule on the counter's value instead of its increase, the outbox threshold at 600 s, the CHECK rule at `> 1`) | config valid, rule tests green; 3 of 3 rule mutants fail the rule tests. One test shows why the alert counters start at 0: a deadlock series born at 1 shows no `increase()`, and the rule stays silent |
+| 2026-12-09 | Build sandbox | W6.1: image build, `docker compose --profile full up`, a tenant from `ops/new-tenant.sql`, mixed traffic from 8 clients (transfers, replays, reused keys, refusals, 400s, holds, reversals, a reconciliation run); then Kafka stopped for 80 s under load, and started again | every one of the dashboard's 34 queries returned data, run against Prometheus and through Grafana's data source; the dashboard provisioned in folder LedgerCore. Sandbox, not a benchmark: with Kafka stopped the backlog reached 28,004 events and `LedgerOutboxStuck` fired at 80 s; with Kafka back the backlog went to 0 and the alert cleared. No error in the app log; its warnings were all the Kafka client during the outage |
+| 2026-12-09 | Build sandbox | W6.1: Grafana at Compose's 256 MB | OOM-killed (exit 137) while the dashboard loaded, so every panel below the first rows said "No data". It uses about 240 MB just after starting. Now 512 MB; loading the whole dashboard during the outage it peaked about 275 MB and kept running |
+| 2026-12-09 | Build sandbox | W6.1: `./mvnw verify` in a clean folder with an empty Maven cache | 487 tests green, 1 skipped (`CrashTest`) |
 
 ## This step
 
-Done:      The crash test (`chaos/CrashTest`): against the Compose stack with Kafka, 16 clients send transfers while
-           the app's container is killed with `SIGKILL` 4 times; every request whose answer was lost is sent again
-           with its key; then the ledger is checked (every 201 exactly one transaction, no key twice, totals
-           unchanged, nobody below zero, reconciliation CLEAN, every event published and consumed once). Skipped in a
-           normal build (`-Dchaos=true` runs it); the nightly workflow starts the stack and runs it. Week 5 is done:
-           outbox publisher, Kafka, webhooks, API keys, crash test.
-Next:      Week 6: metrics and a Grafana dashboard, the k6 benchmark, README and SCALING.md, the demo clip; tag v1.0.
+Done:      Metrics, alerts and a dashboard. Every LedgerCore metric is defined in `config/LedgerMetrics`; money-moving
+           requests are counted in `RetryLoop` (each failed attempt by its reason, each request by how it ended), the
+           sweeper, the webhook intake and dispatcher, and reconciliation count what they do, and two gauges read the
+           outbox backlog from the database when Prometheus scrapes. The counters that must stay 0 exist at 0 from
+           startup. `/actuator/prometheus` serves them with Spring Boot's latency histogram and pool metrics.
+           `docker compose --profile full` adds Prometheus (with six alert rules, tested by promtool in CI) and
+           Grafana with the LedgerCore dashboard. The docs' "How it's noticed" columns now name real metrics, and a
+           test checks every one exists.
+Next:      W6.2: the k6 scripts and the exact commands for my laptop run. Read the first nightly run on W5.5 first.
            Decide the SERIALIZABLE sequential-scan question (design.md section 7) before benchmarking.
 Blocked:   Nothing.
-Not run yet: CI for this commit, and the nightly crash-test job (its first run comes with the next nightly).
+Not run yet: CI for this commit (its new `monitoring-config` job included), and the nightly crash test on GitHub.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
            crash variant, webhooks on TaskRelay). The k6 scripts stay, because the benchmark table needs them.
            Webhook endpoints can't be listed, changed or rotated through the API (design.md section 6). API keys
-           have no expiry or scopes.
+           have no expiry or scopes. The plan's one-JSON-line-per-request log (plan 2.15) is not built: the metrics
+           answer "how many and how fast", and a request log with a trace id would need tracing set up; the rule that
+           keys and secrets are never logged stays. No Alertmanager: alerts show on Prometheus's /alerts page only.

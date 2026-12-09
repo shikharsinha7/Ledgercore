@@ -1,5 +1,6 @@
 package io.github.shikharsinha7.ledgercore.posting;
 
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
 import io.github.shikharsinha7.ledgercore.config.Transactions;
 import io.github.shikharsinha7.ledgercore.domain.ErrorCode;
 import io.github.shikharsinha7.ledgercore.domain.Problem;
@@ -31,19 +32,19 @@ public class KeyedRequests {
     private final RetryLoop retries;
 
     public KeyedRequests(Transactions transactions, JdbcClient jdbc, IdempotencyRepository keys, RetryPolicy retryPolicy,
-                         JsonMapper json) {
+                         JsonMapper json, LedgerMetrics metrics) {
         this.transactions = transactions;
         this.keySteps = new KeySteps(jdbc, keys, json);
-        this.retries = new RetryLoop(retryPolicy);
+        this.retries = new RetryLoop(retryPolicy, metrics);
     }
 
     /**
-     * @param what  names the request in the log
+     * @param kind  which request this is, for the log and the metrics
      * @param work  runs inside the attempt's transaction, after the key claim; may run again on a retry, each time in
      *              a fresh transaction
      */
-    public PostingResult run(KeyedRequest request, String what, Supplier<Outcome> work) {
-        return retries.run(what, () -> transactions.readCommitted().execute(transaction -> {
+    public PostingResult run(KeyedRequest request, RequestKind kind, Supplier<Outcome> work) {
+        return retries.run(kind, () -> transactions.readCommitted().execute(transaction -> {
             keySteps.boundWaits();
 
             if (!keySteps.claim(request.tenantId(), request.idempotencyKey(), request.endpoint(),

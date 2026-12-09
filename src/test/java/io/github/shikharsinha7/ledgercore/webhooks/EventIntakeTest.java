@@ -3,9 +3,11 @@ package io.github.shikharsinha7.ledgercore.webhooks;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
 import io.github.shikharsinha7.ledgercore.config.Transactions;
 import io.github.shikharsinha7.ledgercore.support.Events;
 import io.github.shikharsinha7.ledgercore.support.LedgerFixtures;
+import io.github.shikharsinha7.ledgercore.support.Meters;
 import io.github.shikharsinha7.ledgercore.support.OwnDatabase;
 import java.util.List;
 import java.util.UUID;
@@ -22,6 +24,7 @@ class EventIntakeTest {
     static OwnDatabase db;
 
     private EventIntake intake;
+    private LedgerMetrics metrics;
     private UUID tenant;
     private UUID other;
     private UUID first;
@@ -40,8 +43,9 @@ class EventIntakeTest {
     @BeforeEach
     void twoEndpointsForOneTenantAndOneForAnother() {
         db.empty();
+        metrics = LedgerMetrics.unregistered();
         intake = new EventIntake(new Transactions(new DataSourceTransactionManager(db.app())),
-                JdbcClient.create(db.app()));
+                JdbcClient.create(db.app()), metrics);
         LedgerFixtures ledger = new LedgerFixtures(db.owner());
         tenant = ledger.newTenant();
         other = ledger.newTenant();
@@ -70,6 +74,18 @@ class EventIntakeTest {
 
         assertThat(deliveryEndpoints(Events.idOf(event))).hasSize(2);
         assertThat(processed()).isEqualTo(1);
+    }
+
+    /** L-F-16: copies are how an at-least-once resend shows up, so they're counted. */
+    @Test
+    void eachEventIsCountedOnceAsNewAndEveryCopyAsADuplicate() {
+        String event = Events.posted(tenant);
+
+        intake.record(List.of(event, event, Events.posted(tenant)));
+        intake.record(List.of(event, "not json"));
+
+        assertThat(consumed("new")).isEqualTo(2);
+        assertThat(consumed("duplicate")).isEqualTo(2);
     }
 
     @Test
@@ -113,6 +129,11 @@ class EventIntakeTest {
             db.owner().jdbc().sql("GRANT INSERT ON webhook_deliveries TO ledger_app").update();
         }
         assertThat(processed()).isZero();
+        assertThat(consumed("new")).isZero();   // counted only after COMMIT: the batch comes again
+    }
+
+    private double consumed(String result) {
+        return Meters.count(metrics.registry(), "ledger.events.consumed", "result", result);
     }
 
     private UUID endpoint(UUID owner, String url) {

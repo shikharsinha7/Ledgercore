@@ -1,5 +1,6 @@
 package io.github.shikharsinha7.ledgercore.webhooks;
 
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
 import io.github.shikharsinha7.ledgercore.config.Transactions;
 import java.util.List;
 import java.util.UUID;
@@ -33,33 +34,45 @@ public class EventIntake {
 
     private final Transactions transactions;
     private final JdbcClient jdbc;
+    private final LedgerMetrics metrics;
 
-    public EventIntake(Transactions transactions, JdbcClient jdbc) {
+    public EventIntake(Transactions transactions, JdbcClient jdbc, LedgerMetrics metrics) {
         this.transactions = transactions;
         this.jdbc = jdbc;
+        this.metrics = metrics;
     }
 
     /** Records the messages in one transaction. Returns how many were events not seen before. */
     public int record(List<String> messages) {
-        Integer fresh = transactions.readCommitted().execute(transaction -> {
-            int count = 0;
+        Counts counts = transactions.readCommitted().execute(transaction -> {
+            int fresh = 0;
+            int copies = 0;
             for (String message : messages) {
-                if (recordOne(message)) {
-                    count++;
+                switch (recordOne(message)) {
+                    case NEW -> fresh++;
+                    case COPY -> copies++;
+                    case NOT_AN_EVENT -> { }
                 }
             }
-            return count;
+            return new Counts(fresh, copies);
         });
-        return fresh == null ? 0 : fresh;
+        // counted after COMMIT: a batch that rolled back comes again, and is counted then
+        metrics.eventsConsumed(counts.fresh(), counts.copies());
+        return counts.fresh();
     }
 
-    private boolean recordOne(String message) {
+    private enum Seen { NEW, COPY, NOT_AN_EVENT }
+
+    private record Counts(int fresh, int copies) {
+    }
+
+    private Seen recordOne(String message) {
         Event event = parse(message);
         if (event == null) {
             // Not something the outbox wrote: nothing to remember it by. Skipped, so it can't block the ones after it.
             log.error("webhook consumer skipped a message that isn't a LedgerCore event: {}",
                     message.length() > 200 ? message.substring(0, 200) + "..." : message);
-            return false;
+            return Seen.NOT_AN_EVENT;
         }
         int firstTime = jdbc.sql("""
                         INSERT INTO processed_events (consumer, event_id) VALUES (:consumer, :event_id)
@@ -67,7 +80,7 @@ public class EventIntake {
                         """)
                 .param("consumer", CONSUMER).param("event_id", event.id()).update();
         if (firstTime == 0) {
-            return false;   // a copy of an event already handled
+            return Seen.COPY;   // a copy of an event already handled
         }
         jdbc.sql("""
                         INSERT INTO webhook_deliveries (endpoint_id, event_id, payload)
@@ -77,7 +90,7 @@ public class EventIntake {
                         """)
                 .param("event_id", event.id()).param("payload", message).param("tenant_id", event.tenantId())
                 .update();
-        return true;
+        return Seen.NEW;
     }
 
     private static Event parse(String message) {

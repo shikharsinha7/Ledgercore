@@ -11,13 +11,13 @@ locks, journal entries, an outbox event, idempotency keys with replay, and retri
 every invariant and every answer under each strategy, and five deliberately broken strategies each fail them, for the
 reason predicted. Week 4 added holds (authorized, then captured all or in part, voided, or left to expire; capture,
 void and expiry racing for one hold have exactly one winner), reversals (at most one per transaction), and a
-reconciliation job that checks every cached number against the journal and names what disagrees. Week 5 so far: the
+reconciliation job that checks every cached number against the journal and names what disagrees. Week 5: the
 outbox publisher, one running instance at a time (chosen by a PostgreSQL advisory lock), sending every event to Kafka
 and marking it sent only once Kafka has acknowledged it (with Kafka down, events wait in the outbox); and webhooks: a
 consumer that handles each event exactly once however many copies Kafka delivers, and signed deliveries to tenants'
 URLs, retried with growing waits and given up after 10 failures; API keys, stored only as SHA-256 hashes; and a crash
-test that kills the app with `SIGKILL` again and again while transfers run, then finds the ledger exactly right. Next:
-metrics, the benchmark, and the demo (week 6).
+test that kills the app with `SIGKILL` again and again while transfers run, then finds the ledger exactly right. Week
+6 so far: Prometheus metrics, alert rules and a Grafana dashboard. Next: the benchmark, the scaling notes, the demo.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
@@ -103,6 +103,24 @@ with `docker compose --profile events up -d kafka` and they go out. To watch the
 docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
   --topic ledger.events --from-beginning --formatter-property print.key=true
 ```
+
+## Watch it: metrics, alerts, dashboard
+
+```
+docker compose --profile full up -d --build   # PostgreSQL, the app, Kafka, Prometheus and Grafana
+```
+
+- **Grafana** at http://localhost:3000 opens on the LedgerCore dashboard (no sign-in needed to look; `admin`/`admin`
+  to edit). The top row is what must stay at zero: CHECK violations, deadlocks, reconciliation findings, how long the
+  oldest event has waited to be published, dead webhook deliveries. Below it: requests by outcome, latency, retries by
+  reason, idempotency, the outbox backlog, reconciliation, the connection pool.
+- **Prometheus** at http://localhost:9090, with the alert rules at http://localhost:9090/alerts
+  ([ops/prometheus/alerts.yml](ops/prometheus/alerts.yml); there's no Alertmanager, so that page is where a firing
+  alert shows). `docker compose stop kafka` while transfers run, and a minute later `LedgerOutboxStuck` fires; start
+  Kafka again and the backlog drains.
+- **The raw metrics** at http://localhost:8080/actuator/prometheus. Every LedgerCore metric is defined in one class,
+  [`LedgerMetrics`](src/main/java/io/github/shikharsinha7/ledgercore/config/LedgerMetrics.java), and
+  [docs/failure-modes.md](docs/failure-modes.md) says which one shows each failure.
 
 ## Try it
 
@@ -239,8 +257,10 @@ src/main/java/.../ledgercore/
   idempotency/    claiming keys and storing answers
   outbox/         the events each posting writes, and the publisher that sends them to Kafka
   webhooks/       the consumer that turns events into deliveries, and the dispatcher that sends them
-  config/, domain/
-src/main/resources/db/migration/   the schema (V1), the database roles (V2), one more reconciliation finding (V3)
+  config/         transactions, web setup, and LedgerMetrics (every metric the app defines)
+  domain/         money rules, error codes, problem+json
+src/main/resources/db/migration/   the schema (V1), the database roles (V2), one more reconciliation finding (V3),
+                                   one webhook endpoint per URL per tenant (V4)
 src/test/java/.../ledgercore/
   schema/         what the database itself refuses
   posting/, idempotency/, holds/, reversal/, api/     behaviour, per strategy where it matters
@@ -249,6 +269,7 @@ src/test/java/.../ledgercore/
   invariants/     the randomized suite and the invariant checker
   mutants/        deliberately broken strategies the tests must catch
 docs/             design, invariants, failure modes, status
+ops/              admin scripts for tenants and API keys; Prometheus config and alert rules; the Grafana dashboard
 ```
 
 ## Limitations and what's next
@@ -256,7 +277,9 @@ docs/             design, invariants, failure modes, status
 - Webhook endpoints can't be listed, changed, rotated or deleted through the API in v1. URLs are checked against
   internal addresses at registration and before each attempt, but a name that changes what it resolves to between the
   check and the connection (DNS rebinding) isn't stopped; production would send deliveries through an egress proxy.
-- Week 6: metrics, a Grafana dashboard, the k6 benchmark, scaling notes, and the demo clip.
+- The metrics endpoint is on the app's own port, open to anyone who can reach it. It holds counts, not tenant data;
+  a real deployment would serve it on a separate management port that only Prometheus can reach.
+- Still to come in week 6: the k6 benchmark, scaling notes, and the demo clip.
 - Known: under SERIALIZABLE, a small accounts table makes almost every pair of concurrent transfers conflict, because
   PostgreSQL scans the whole table and locks it for reading. Money stays right, but more requests end in `503`. It is
   written up in [docs/design.md](docs/design.md), section 7, and gets decided before the benchmark.

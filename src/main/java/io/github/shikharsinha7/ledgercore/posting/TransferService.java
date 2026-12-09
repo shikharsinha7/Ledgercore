@@ -1,5 +1,6 @@
 package io.github.shikharsinha7.ledgercore.posting;
 
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,20 +26,26 @@ public class TransferService {
 
     /** The service the app runs: every strategy is a bean, and {@code ledger.strategy} says which one to use. */
     @Autowired
-    public TransferService(List<PostingStrategy> strategies, RetryPolicy retryPolicy,
+    public TransferService(List<PostingStrategy> strategies, RetryPolicy retryPolicy, LedgerMetrics metrics,
                            @Value("${ledger.strategy:PESSIMISTIC}") Strategy configured) {
         this(strategies.stream().filter(s -> s.kind() == configured).findFirst()
-                .orElseThrow(() -> new IllegalStateException("no posting strategy " + configured)), retryPolicy);
+                .orElseThrow(() -> new IllegalStateException("no posting strategy " + configured)), retryPolicy,
+                metrics);
         log.info("posting strategy: {}", configured);
     }
 
     /** A service on one given strategy: for tests, which run every strategy in one application. */
-    public TransferService(PostingStrategy strategy, RetryPolicy retryPolicy) {
+    public TransferService(PostingStrategy strategy, RetryPolicy retryPolicy, LedgerMetrics metrics) {
         this.strategy = strategy;
-        this.retries = new RetryLoop(retryPolicy);
+        this.retries = new RetryLoop(retryPolicy, metrics);
+    }
+
+    /** The same, with metrics nobody scrapes: for tests that don't look at them. */
+    public TransferService(PostingStrategy strategy, RetryPolicy retryPolicy) {
+        this(strategy, retryPolicy, LedgerMetrics.unregistered());
     }
 
     public PostingResult transfer(TransferCommand command) {
-        return retries.run("transfer", () -> strategy.postOnce(command));
+        return retries.run(RequestKind.TRANSFER, () -> strategy.postOnce(command));
     }
 }

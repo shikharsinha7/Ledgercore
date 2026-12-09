@@ -3,6 +3,7 @@ package io.github.shikharsinha7.ledgercore.posting;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -30,7 +31,7 @@ class TransferServiceTest {
         Fake optimistic = new Fake(Strategy.OPTIMISTIC);
 
         TransferService service = new TransferService(List.of(pessimistic, optimistic), new RetryPolicy(),
-                Strategy.OPTIMISTIC);
+                LedgerMetrics.unregistered(), Strategy.OPTIMISTIC);
         service.transfer(null);
 
         assertThat(optimistic.calls()).hasValue(1);
@@ -40,7 +41,7 @@ class TransferServiceTest {
     @Test
     void refusesToStartWithoutTheConfiguredStrategy() {
         assertThatThrownBy(() -> new TransferService(List.of(new Fake(Strategy.PESSIMISTIC)), new RetryPolicy(),
-                Strategy.OPTIMISTIC))
+                LedgerMetrics.unregistered(), Strategy.OPTIMISTIC))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("no posting strategy OPTIMISTIC");
     }

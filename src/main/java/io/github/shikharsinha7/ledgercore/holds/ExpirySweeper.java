@@ -1,8 +1,10 @@
 package io.github.shikharsinha7.ledgercore.holds;
 
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
 import io.github.shikharsinha7.ledgercore.config.Transactions;
 import io.github.shikharsinha7.ledgercore.outbox.OutboxRepository;
 import io.github.shikharsinha7.ledgercore.posting.AccountRepository;
+import io.github.shikharsinha7.ledgercore.posting.SqlState;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -38,10 +40,11 @@ public class ExpirySweeper {
     private final HoldRepository holds;
     private final OutboxRepository outbox;
     private final JsonMapper json;
+    private final LedgerMetrics metrics;
     private final int batchSize;
 
     public ExpirySweeper(Transactions transactions, JdbcClient jdbc, AccountRepository accounts, HoldRepository holds,
-                         OutboxRepository outbox, JsonMapper json,
+                         OutboxRepository outbox, JsonMapper json, LedgerMetrics metrics,
                          @Value("${ledger.holds.sweep-batch:100}") int batchSize) {
         this.transactions = transactions;
         this.jdbc = jdbc;
@@ -49,6 +52,7 @@ public class ExpirySweeper {
         this.holds = holds;
         this.outbox = outbox;
         this.json = json;
+        this.metrics = metrics;
         this.batchSize = batchSize;
     }
 
@@ -67,6 +71,9 @@ public class ExpirySweeper {
                     expired++;
                 }
             } catch (RuntimeException failure) {
+                if (SqlState.is(failure, SqlState.CHECK_VIOLATION)) {
+                    metrics.checkViolation();   // a release the CHECK refused: a bug, not bad luck
+                }
                 log.warn("could not expire hold {} in this pass; the next pass tries again: {}", candidate.id(),
                         failure.getMessage());
             }
@@ -80,7 +87,7 @@ public class ExpirySweeper {
     }
 
     private boolean expire(ExpiryCandidate hold) {
-        return Boolean.TRUE.equals(transactions.readCommitted().execute(transaction -> {
+        boolean done = Boolean.TRUE.equals(transactions.readCommitted().execute(transaction -> {
             jdbc.sql("SET LOCAL lock_timeout = '2s'").update();      // as every request: see KeySteps.boundWaits
             jdbc.sql("SET LOCAL statement_timeout = '5s'").update();
             accounts.lockInIdOrder(hold.tenantId(), List.of(hold.accountId()));   // the account first, as everywhere
@@ -94,5 +101,9 @@ public class ExpirySweeper {
                     json.writeValueAsString(HoldAnswer.of(expired.get())));
             return true;
         }));
+        if (done) {
+            metrics.holdExpired();   // after COMMIT: a transaction that rolled back expired nothing
+        }
+        return done;
     }
 }

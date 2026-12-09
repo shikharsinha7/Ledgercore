@@ -1,0 +1,10 @@
+# Grafana loads every dashboard JSON in /var/lib/grafana/dashboards (ops/grafana/dashboards, mounted read-only).
+# Changes made in the Grafana UI can't be saved over it: edit the JSON file instead.
+apiVersion: 1
+providers:
+  - name: ledgercore
+    folder: LedgerCore
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

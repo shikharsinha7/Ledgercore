@@ -60,16 +60,21 @@ public class RetryPolicy {
      * @param elapsed      time since the first attempt began
      */
     public Decision afterFailure(Throwable failure, int attemptsMade, Duration elapsed) {
-        String sqlState = SqlState.of(failure).orElse("");
-        if (RETRYABLE.contains(sqlState) || failure instanceof OptimisticConflictException) {
+        if (retryable(failure)) {
             boolean mayStartAnother = attemptsMade < maxAttempts && elapsed.compareTo(budget) < 0;
             return mayStartAnother ? Decision.RETRY : Decision.TRY_AGAIN_LATER;
         }
+        String sqlState = SqlState.of(failure).orElse("");
         if (sqlState.equals(SqlState.QUERY_CANCELED) || sqlState.startsWith(SqlState.CONNECTION_EXCEPTION_CLASS)
                 || failure instanceof CannotCreateTransactionException) {
             return Decision.TRY_AGAIN_LATER;
         }
         return Decision.FAIL;
+    }
+
+    /** A failure about other transactions at that moment, not about the request: worth a brand-new attempt. */
+    public boolean retryable(Throwable failure) {
+        return RETRYABLE.contains(SqlState.of(failure).orElse("")) || failure instanceof OptimisticConflictException;
     }
 
     /** How long to wait before the next attempt, after {@code attemptsMade} attempts. */

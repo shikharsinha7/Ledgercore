@@ -3,6 +3,7 @@ package io.github.shikharsinha7.ledgercore.outbox;
 import static io.github.shikharsinha7.ledgercore.support.TransferCommands.transfer;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
 import io.github.shikharsinha7.ledgercore.config.Transactions;
 import io.github.shikharsinha7.ledgercore.posting.PostingResult.Posted;
 import io.github.shikharsinha7.ledgercore.posting.TransferService;
@@ -108,7 +109,7 @@ class KafkaOutageTest {
 
         // The plan's acceptance: every event arrives exactly once at the consumer, copies and all.
         EventIntake intake = new EventIntake(new Transactions(new DataSourceTransactionManager(db.app())),
-                JdbcClient.create(db.app()));
+                JdbcClient.create(db.app()), LedgerMetrics.unregistered());
         try (WebhookConsumer consumer = new WebhookConsumer(Kafka.bootstrapServers(), "outage-" + UUID.randomUUID(),
                 eventsTopic, intake, Duration.ofMillis(200), Duration.ofSeconds(1))) {
             Instant until = Instant.now().plus(Duration.ofSeconds(60));

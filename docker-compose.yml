@@ -1,6 +1,7 @@
 # docker-compose.yml
 # `docker compose up --build` starts PostgreSQL 16 and the app. `--profile events` adds Kafka: without it the app runs
-# normally and its events wait in the outbox until a broker appears. Prometheus and Grafana join later as a profile.
+# normally and its events wait in the outbox until a broker appears. `--profile full` adds Kafka, Prometheus
+# (http://localhost:9090, alerts at /alerts) and Grafana with the LedgerCore dashboard (http://localhost:3000).
 # Passwords here are for a local machine only.
 name: ledgercore
 
@@ -26,7 +27,7 @@ services:
 
   kafka:
     image: apache/kafka:4.4.0             # same tag as the tests (TestcontainersConfiguration); KRaft, no ZooKeeper
-    profiles: ["events"]
+    profiles: ["events", "full"]
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller          # one node is both broker and its own controller
@@ -68,6 +69,30 @@ services:
     ports: ["8080:8080"]
     mem_limit: 640m
     cpus: 2.0
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    profiles: ["full"]
+    # scrapes app:8080/actuator/prometheus every 5 s and evaluates ops/prometheus/alerts.yml; keeps two days
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2d"]
+    volumes: ["./ops/prometheus:/etc/prometheus:ro"]
+    ports: ["9090:9090"]
+    mem_limit: 256m
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    profiles: ["full"]
+    depends_on: [prometheus]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin          # local only
+      GF_AUTH_ANONYMOUS_ENABLED: "true"          # look without signing in
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ledgercore.json
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro   # the Prometheus data source
+      - ./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro   # the dashboard, from ledgercore.json
+    ports: ["3000:3000"]
+    mem_limit: 512m                              # 256m was OOM-killed loading the dashboard
 
 volumes:
   pgdata:

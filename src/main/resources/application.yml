@@ -40,6 +40,16 @@ management:
     health:
       probes:
         enabled: true
+  metrics:
+    tags:
+      # Every series carries the strategy this app runs, so runs of the benchmark under different strategies can be
+      # told apart on the dashboard. (Constant per process: holds and reversals always lock, whatever it says.)
+      strategy: ${ledger.strategy}
+    distribution:
+      # Bucket edges for the latency histogram of every endpoint (http_server_requests_seconds_bucket). The dashboard's
+      # p50 and p99 are estimated from these, so they're only as fine as the buckets; k6 measures exact ones.
+      slo:
+        http.server.requests: 5ms,10ms,25ms,50ms,100ms,250ms,500ms,1000ms,2500ms,5000ms
 
 ledger:
   # The token /admin endpoints require (Authorization: Bearer <token>). Empty means every admin request is refused.

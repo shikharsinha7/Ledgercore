@@ -2,9 +2,11 @@ package io.github.shikharsinha7.ledgercore.webhooks;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.shikharsinha7.ledgercore.config.LedgerMetrics;
 import io.github.shikharsinha7.ledgercore.config.Transactions;
 import io.github.shikharsinha7.ledgercore.support.Events;
 import io.github.shikharsinha7.ledgercore.support.LedgerFixtures;
+import io.github.shikharsinha7.ledgercore.support.Meters;
 import io.github.shikharsinha7.ledgercore.support.OwnDatabase;
 import io.github.shikharsinha7.ledgercore.support.WebhookReceiver;
 import io.github.shikharsinha7.ledgercore.support.WebhookReceiver.Received;
@@ -38,6 +40,7 @@ class DeliveryDispatcherTest {
     static OwnDatabase db;
 
     private WebhookReceiver receiver;
+    private LedgerMetrics metrics;
     private DeliveryDispatcher dispatcher;
     private UUID endpoint;
     private UUID eventId;
@@ -57,6 +60,7 @@ class DeliveryDispatcherTest {
     void oneDeliveryDue() {
         db.empty();
         receiver = WebhookReceiver.start();
+        metrics = LedgerMetrics.unregistered();
         dispatcher = dispatcher();
         UUID tenant = new LedgerFixtures(db.owner()).newTenant();
         endpoint = UUID.randomUUID();
@@ -65,8 +69,8 @@ class DeliveryDispatcherTest {
                 .update();
         event = Events.posted(tenant);
         eventId = Events.idOf(event);
-        new EventIntake(new Transactions(new DataSourceTransactionManager(db.app())), JdbcClient.create(db.app()))
-                .record(List.of(event));
+        new EventIntake(new Transactions(new DataSourceTransactionManager(db.app())), JdbcClient.create(db.app()),
+                LedgerMetrics.unregistered()).record(List.of(event));
     }
 
     @AfterEach
@@ -90,6 +94,7 @@ class DeliveryDispatcherTest {
                 .containsEntry("last_status_code", 200);
         assertThat(row.get("delivered_at")).isNotNull();
         assertThat(dispatcher.dispatchDue()).isZero();
+        assertThat(attempts("delivered")).isEqualTo(1);
     }
 
     @Test
@@ -103,6 +108,8 @@ class DeliveryDispatcherTest {
                 .containsEntry("last_status_code", 500).containsEntry("last_error", "HTTP 500");
         assertThat(secondsUntilNextAttempt()).isBetween(0.5, 1.5);   // the first wait is 1 s
         assertThat(dispatcher.dispatchDue()).isZero();   // not due yet
+        assertThat(attempts("failed")).isEqualTo(1);
+        assertThat(attempts("dead")).isZero();
     }
 
     @Test
@@ -113,6 +120,8 @@ class DeliveryDispatcherTest {
         dispatcher.dispatchDue();
 
         assertThat(row()).containsEntry("status", "DEAD").containsEntry("attempts", 10);
+        assertThat(attempts("dead")).isEqualTo(1);
+        assertThat(attempts("failed")).isZero();
         db.owner().jdbc().sql("UPDATE webhook_deliveries SET next_attempt_at = now() - interval '1 hour'").update();
         assertThat(dispatcher.dispatchDue()).isZero();   // never tried again
     }
@@ -151,6 +160,7 @@ class DeliveryDispatcherTest {
         assertThat(dispatcher.record(due, new Attempt(true, 200, null))).isFalse();
 
         assertThat(row()).containsEntry("status", "PENDING").containsEntry("attempts", 1);
+        assertThat(attempts("delivered")).isZero();   // dropped, so not counted either
     }
 
     @Test
@@ -203,7 +213,11 @@ class DeliveryDispatcherTest {
 
     private DeliveryDispatcher dispatcher(Duration timeout) {
         return new DeliveryDispatcher(JdbcClient.create(db.app()), new WebhookUrls(true), 10, timeout,
-                Duration.ofSeconds(30));
+                Duration.ofSeconds(30), metrics);
+    }
+
+    private double attempts(String result) {
+        return Meters.count(metrics.registry(), "ledger.webhook.attempts", "result", result);
     }
 
     private Map<String, Object> row() {

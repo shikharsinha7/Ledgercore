@@ -18,7 +18,7 @@ class ExpirySweepScheduleTest {
 
     private final ApplicationContextRunner context = new ApplicationContextRunner()
             .withUserConfiguration(ExpirySweepSchedule.class)
-            .withBean(ExpirySweeper.class, () -> new ExpirySweeper(null, null, null, null, null, null, 1) {
+            .withBean(ExpirySweeper.class, () -> new ExpirySweeper(null, null, null, null, null, null, null, 1) {
                 @Override
                 public int sweep() {
                     passes.incrementAndGet();

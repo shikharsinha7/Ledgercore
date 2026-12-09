@@ -32,9 +32,6 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
-    /** SQLSTATE of a CHECK violation. */
-    private static final String CHECK_VIOLATION = "23514";
-
     private final JsonMapper json;
 
     public ApiExceptionHandler(JsonMapper json) {
@@ -48,7 +45,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     ResponseEntity<String> bug(Exception bug) {
-        if (SqlState.is(bug, CHECK_VIOLATION)) {
+        if (SqlState.is(bug, SqlState.CHECK_VIOLATION)) {
             // A canary: the database refused a write the code should never have attempted (for example an overdraft
             // that the funds check missed). The data is safe, because the transaction rolled back, but the code has
             // a bug.

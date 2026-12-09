@@ -37,6 +37,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- Turns the actuator's metrics into the text format Prometheus scrapes, at /actuator/prometheus. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
 
         <!-- Plain JDBC (JdbcClient, TransactionTemplate) and Flyway migrations. No JPA on purpose. -->
         <dependency>

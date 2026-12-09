@@ -1,0 +1,59 @@
+# What should wake someone up, and what should only be looked at. Each rule names the failure it watches for
+# (docs/failure-modes.md). `increase(...) > 0` fires when a counter moved in the window; the counters exist at 0 from
+# the app's start (config/LedgerMetrics), so the very first occurrence is seen too.
+groups:
+  - name: ledgercore
+    rules:
+      - alert: LedgerCheckViolation
+        expr: increase(ledger_check_violation_total[5m]) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: A CHECK constraint refused a write (L-F-12)
+          description: >-
+            The database caught a rule the code should have enforced first, such as an overdraft. The transaction
+            rolled back, so the money is safe, but the code has a bug.
+
+      - alert: LedgerDeadlock
+        expr: sum(increase(ledger_deadlocks_total[5m])) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: PostgreSQL broke a deadlock (L-F-8)
+          description: >-
+            Accounts are always locked in ascending id order, so a deadlock means some path broke the lock order.
+            The victim was retried; the order still needs fixing.
+
+      - alert: LedgerReconciliationFindings
+        expr: ledger_reconciliation_findings > 0
+        labels:
+          severity: page
+        annotations:
+          summary: The last reconciliation run found drift (L-F-19)
+          description: >-
+            {{ $value }} finding(s); GET /admin/reconciliation-runs/{id} lists them. Nothing was corrected.
+
+      - alert: LedgerOutboxStuck
+        expr: ledger_outbox_oldest_age_seconds > 60
+        labels:
+          severity: page
+        annotations:
+          summary: Events have waited over a minute to be published (L-F-15)
+          description: >-
+            The oldest unpublished event is {{ $value | humanizeDuration }} old. Kafka is probably unreachable;
+            transfers are unaffected and the events will go out once it's back.
+
+      - alert: LedgerWebhookDead
+        expr: increase(ledger_webhook_attempts_total{result="dead"}[15m]) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: A webhook delivery failed for the tenth time and was given up (L-F-17)
+
+      - alert: LedgerAppDown
+        expr: up{job="ledgercore"} == 0
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: Prometheus can't scrape the app
