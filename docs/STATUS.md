@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W6.1 (metrics, alerts, dashboard)   Last updated: 2026-12-09
+Project: LedgerCore   Step: W6.2a (the k6 benchmark, before its laptop run)   Last updated: 2026-12-09
 
 ## Checkpoint gates
 
@@ -48,7 +48,8 @@ Project: LedgerCore   Step: W6.1 (metrics, alerts, dashboard)   Last updated: 20
 | W5.4 | `feat(auth): API-key authentication with tenant scoping` | done |
 | W5.5 | `test(chaos): kill -9 mid-run, retry unknown requests, assert invariants` | done |
 | W6.1 | `feat(obs): Micrometer metrics, Prometheus scrape config and Grafana dashboard` | done |
-| W6.2 | `perf: k6 scenarios and benchmark results for uniform and hot-account traffic` | next (the numbers come from my laptop) |
+| W6.2a | `perf: k6 scenarios and a one-command benchmark script` | done |
+| W6.2 | `perf: k6 scenarios and benchmark results for uniform and hot-account traffic` | next: my laptop run, then its results |
 | W6.3 | `docs: README with diagram, failure table and benchmarks; DECISIONS and SCALING` | |
 | W6.4 | `chore: demo clip, repo description and topics; tag v1.0` | |
 
@@ -149,21 +150,23 @@ Project: LedgerCore   Step: W6.1 (metrics, alerts, dashboard)   Last updated: 20
 | 2026-12-09 | Build sandbox | W6.1: image build, `docker compose --profile full up`, a tenant from `ops/new-tenant.sql`, mixed traffic from 8 clients (transfers, replays, reused keys, refusals, 400s, holds, reversals, a reconciliation run); then Kafka stopped for 80 s under load, and started again | every one of the dashboard's 34 queries returned data, run against Prometheus and through Grafana's data source; the dashboard provisioned in folder LedgerCore. Sandbox, not a benchmark: with Kafka stopped the backlog reached 28,004 events and `LedgerOutboxStuck` fired at 80 s; with Kafka back the backlog went to 0 and the alert cleared. No error in the app log; its warnings were all the Kafka client during the outage |
 | 2026-12-09 | Build sandbox | W6.1: Grafana at Compose's 256 MB | OOM-killed (exit 137) while the dashboard loaded, so every panel below the first rows said "No data". It uses about 240 MB just after starting. Now 512 MB; loading the whole dashboard during the outage it peaked about 275 MB and kept running |
 | 2026-12-09 | Build sandbox | W6.1: `./mvnw verify` in a clean folder with an empty Maven cache | 487 tests green, 1 skipped (`CrashTest`) |
+| 2026-12-09 | GitHub Actions | CI run #28 (W6.1), from my screenshot | green, the new `monitoring-config` job included |
+| 2026-12-09 | GitHub Actions | `nightly-invariants` #2, started by hand on `main` at W6.1 (10:18 IST) | green, both jobs. `crash-test` really ran (`Tests run: 1, Failures: 0, Errors: 0, Skipped: 0`): 8,652 transfers posted, 0 refused; 8,672 events published and handled once; of 2,319 requests with no answer, 3 replayed (they had committed) and 2,316 ran fresh; reconciliation CLEAN. The first `crash-test` on GitHub |
+| 2026-12-09 | GitHub Actions | `nightly-invariants` #3, the scheduled run due at 02:00 IST | green; it started at 10:27 IST, about 8.5 hours late. GitHub delays scheduled runs when busy, and :00 and :30 are its busiest minutes, so the schedule is now 02:17 IST. A run that must happen by a date gets started by hand |
+| 2026-12-09 | Build sandbox | W6.2a: the SERIALIZABLE question (design.md section 7). Four probes, 30 s of uniform traffic, 32 clients, a fresh database each. Sandbox, not a benchmark | 200 accounts: 68 posted/s, 1,368 `503`s, `relation`-level `SIReadLock` on `accounts`. 200 accounts with `enable_seqscan = off`: 255/s, 126. 1,000 accounts: 341/s, 22, only page and row locks. 1,000 with sequential scans off: 383/s, none. Decided: the benchmark uses 1,000 accounts and nothing steers the planner (DECISIONS L-D-17) |
+| 2026-12-09 | Build sandbox | W6.2a: `load/bench.sh` end to end with 15-second runs and one measured run each (all three strategies and shapes, Kafka on) | every run finished; 0 wrong outcomes and every reconciliation CLEAN; `results.md` came out of `BenchmarkTable.java`. Its first versions failed: setup on a `503` while funding (now resent with the same key), the duplicates check on `jsonb` key order (now compares JSON values), and `SECONDS`, which bash already uses (now `RUN_SECONDS`) |
+| 2026-12-09 | Build sandbox | W6.2a: `./mvnw verify` in a clean folder with an empty Maven cache | 487 tests green, 1 skipped (`CrashTest`); no Java changed in this step |
 
 ## This step
 
-Done:      Metrics, alerts and a dashboard. Every LedgerCore metric is defined in `config/LedgerMetrics`; money-moving
-           requests are counted in `RetryLoop` (each failed attempt by its reason, each request by how it ended), the
-           sweeper, the webhook intake and dispatcher, and reconciliation count what they do, and two gauges read the
-           outbox backlog from the database when Prometheus scrapes. The counters that must stay 0 exist at 0 from
-           startup. `/actuator/prometheus` serves them with Spring Boot's latency histogram and pool metrics.
-           `docker compose --profile full` adds Prometheus (with six alert rules, tested by promtool in CI) and
-           Grafana with the LedgerCore dashboard. The docs' "How it's noticed" columns now name real metrics, and a
-           test checks every one exists.
-Next:      W6.2: the k6 scripts and the exact commands for my laptop run. Read the first nightly run on W5.5 first.
-           Decide the SERIALIZABLE sequential-scan question (design.md section 7) before benchmarking.
-Blocked:   Nothing.
-Not run yet: CI for this commit (its new `monitoring-config` job included), and the nightly crash test on GitHub.
+Done:      The benchmark, ready to run: three k6 scenarios (uniform, hot account, duplicates), `load/bench.sh` that
+           runs all of it with one command and records the machine, and `load/BenchmarkTable.java` that makes the
+           README's table. The SERIALIZABLE question is settled (1,000 accounts; the planner left alone). The nightly
+           runs at 02:17 IST.
+Next:      My laptop run: `./load/bench.sh`, about an hour, then send the results folder. W6.2 commits it with the
+           table filled in. Then W6.3: the README, SCALING.md, and the last DECISIONS entries.
+Blocked:   On my laptop run.
+Not run yet: CI for this commit; the benchmark on my laptop.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL
            crash variant, webhooks on TaskRelay). The k6 scripts stay, because the benchmark table needs them.
            Webhook endpoints can't be listed, changed or rotated through the API (design.md section 6). API keys

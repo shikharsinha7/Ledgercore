@@ -356,8 +356,16 @@ SERIALIZABLE that read took a predicate lock on the whole table (`pg_locks` show
 `accounts`). Then every transfer has "read" every account, and any two running at once conflict. PostgreSQL's
 documentation on serializable isolation describes this: a sequential scan always needs a relation-level predicate
 lock. With many accounts the planner uses the primary-key index, and the locks are per row. Money is right either
-way; what changes is how many requests end in `503`. To decide in week 6, before benchmarking: accept and explain it,
-or steer the read to the index.
+way; what changes is how many requests end in `503`.
+
+Decided in week 6 (W6.2), by measuring: leave the plans alone and benchmark with 1,000 accounts per run. Four sandbox
+probes, 30 s of uniform SERIALIZABLE traffic each from a fresh database: with 200 accounts the predicate locks
+included whole-table ones on `accounts`, and 68 transfers a second were posted with 1,368 `503`s; with sequential
+scans switched off for the app's role, 255 a second and 126 `503`s. With 1,000 accounts the planner already chose the
+indexes (only page and row locks in `pg_locks`): 341 a second and 22 `503`s, or 383 and none with sequential scans
+off. Forcing the planner (`enable_seqscan = off`, or the cost settings PostgreSQL's documentation suggests) would tune
+a small test table, not the system: a real accounts table is never small enough for a sequential scan. The README
+says how much a tiny table changes SERIALIZABLE's results (DECISIONS L-D-17).
 
 Under SERIALIZABLE, a duplicate that overlaps the original makes `ON CONFLICT DO NOTHING` raise `40001`
 instead of returning 0 rows, so the retry's fresh snapshot is what turns it into a replay.

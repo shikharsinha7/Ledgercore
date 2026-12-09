@@ -62,7 +62,7 @@ services:
       LEDGER_APP_PASSWORD: ledger_app_pw         # its password; V2 creates the role with this same value
       SPRING_FLYWAY_USER: ledger_owner           # migrations run as the owner, on their own connection
       SPRING_FLYWAY_PASSWORD: ledger_owner_pw
-      LEDGER_STRATEGY: PESSIMISTIC               # PESSIMISTIC | OPTIMISTIC | SERIALIZABLE: how transfers handle concurrency
+      LEDGER_STRATEGY: ${LEDGER_STRATEGY:-PESSIMISTIC}   # PESSIMISTIC | OPTIMISTIC | SERIALIZABLE: how transfers handle concurrency
       LEDGER_ADMIN_TOKEN: dev-admin-token        # for /admin (reconciliation); local use only, change it anywhere else
       LEDGER_KAFKA_BOOTSTRAP_SERVERS: kafka:9092 # events go to Kafka when it runs (--profile events)
       JAVA_TOOL_OPTIONS: "-Xmx384m"
@@ -93,6 +93,15 @@ services:
       - ./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro   # the dashboard, from ledgercore.json
     ports: ["3000:3000"]
     mem_limit: 512m                              # 256m was OOM-killed loading the dashboard
+
+  k6:
+    # The load generator for the benchmark (load/bench.sh runs it; README "Benchmarks"). It shares the machine with
+    # what it measures, which makes the numbers conservative.
+    image: grafana/k6:2.4.0
+    profiles: ["bench"]
+    volumes: ["./load/k6:/scripts:ro"]
+    environment:
+      BASE_URL: http://app:8080
 
 volumes:
   pgdata:

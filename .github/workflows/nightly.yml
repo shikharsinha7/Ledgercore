@@ -3,7 +3,9 @@ name: nightly-invariants
 # The randomized invariant suite at 20 times its CI size, and the crash test. Also started by hand with "Run workflow".
 on:
   schedule:
-    - cron: "30 20 * * *"   # 02:00 IST
+    # 02:17 IST. GitHub starts scheduled runs late when it's busy (the first, due at 02:00, started at 10:27), and
+    # the top and the half of the hour are its busiest minutes.
+    - cron: "47 20 * * *"
   workflow_dispatch:
 
 permissions:

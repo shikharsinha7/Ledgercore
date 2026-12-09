@@ -17,7 +17,8 @@ and marking it sent only once Kafka has acknowledged it (with Kafka down, events
 consumer that handles each event exactly once however many copies Kafka delivers, and signed deliveries to tenants'
 URLs, retried with growing waits and given up after 10 failures; API keys, stored only as SHA-256 hashes; and a crash
 test that kills the app with `SIGKILL` again and again while transfers run, then finds the ledger exactly right. Week
-6 so far: Prometheus metrics, alert rules and a Grafana dashboard. Next: the benchmark, the scaling notes, the demo.
+6 so far: Prometheus metrics, alert rules and a Grafana dashboard, and the k6 benchmark, ready for its laptop run.
+Next: the numbers, the scaling notes, the demo.
 [docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
 [docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
 [docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
@@ -207,17 +208,37 @@ directions between two accounts, fifty debits against one balance, and a freeze 
 
 ## Benchmarks
 
-Not measured yet. This table gets filled from my own laptop runs in week 6, with k6, following the protocol that will
-be written next to it.
+Not measured yet: the table gets my own laptop's numbers, and nothing else. It compares the three strategies on two
+kinds of traffic: uniform (each transfer between two accounts picked at random) and a hot account (half of all
+transfers involve one account).
 
-| Strategy | Traffic | Concurrency | Posted/s | p50 ms | p99 ms | Retries | 503s |
-|---|---|---|---|---|---|---|---|
-| PESSIMISTIC | uniform | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] |
-| OPTIMISTIC | uniform | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] |
-| SERIALIZABLE | uniform | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] |
-| PESSIMISTIC | hot account | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] |
-| OPTIMISTIC | hot account | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] |
-| SERIALIZABLE | hot account | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] |
+| Strategy | Traffic | VUs | Posted/s | p50 ms | p99 ms | Failed attempts | 503s | Wrong outcomes | Runs |
+|---|---|---|---|---|---|---|---|---|---|
+| PESSIMISTIC | uniform | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | 3 |
+| OPTIMISTIC | uniform | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | 3 |
+| SERIALIZABLE | uniform | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | 3 |
+| PESSIMISTIC | hot | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | 3 |
+| OPTIMISTIC | hot | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | 3 |
+| SERIALIZABLE | hot | 32 | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | [placeholder] | 3 |
+
+**Run it:** `./load/bench.sh` (about an hour). For each strategy it starts from an empty database with Kafka running,
+restarts the app on that strategy, and for each kind of traffic runs [k6](load/k6/) once to warm up (thrown away) and
+three times for the table: 32 virtual users sending transfers back to back for 60 s, each run over 1,000 accounts of
+its own. It writes the machine's details, every run's raw output, a CSV and the table to `docs/benchmarks/`.
+
+**How to read it:** posted/s counts new postings only. p50 and p99 are over every transfer request, refusals and
+`503`s included, so a request that retried for 3 s and gave up is in p99. Failed attempts are the app's own counts
+(serialization failures, optimistic conflicts, lock timeouts, deadlocks), each followed by a retry or a `503`. Wrong
+outcomes are answers that shouldn't happen (a `500`, a replay that differs) plus whatever a reconciliation of the whole
+ledger finds after the run; any number but 0 there would make the row meaningless. Each cell is the median of the three
+runs, with the lowest and highest in brackets.
+
+**Caveats:** one laptop; k6 runs on it too, competing with the app and the database for the same CPUs, so the numbers
+are conservative and only compare with each other. The app has 2 CPUs and 640 MB, PostgreSQL 2 CPUs and 512 MB
+(docker-compose.yml). 1,000 accounts and not fewer: with a tiny accounts table PostgreSQL reads it with a sequential
+scan, which under SERIALIZABLE locks the whole table for reading and makes most concurrent transfers conflict
+(DECISIONS L-D-17 has the numbers). `duplicates.js` checks that a key sent three times under load gets the same answer
+each time; it isn't a row of this table.
 
 ## Design decisions
 
@@ -268,8 +289,11 @@ src/test/java/.../ledgercore/
                   database of its own; Kafka and an HTTP receiver where they need one
   invariants/     the randomized suite and the invariant checker
   mutants/        deliberately broken strategies the tests must catch
-docs/             design, invariants, failure modes, status
+  config/         what the app's metrics report, read from /actuator/prometheus
+  chaos/          the crash test, which kills the app again and again while transfers run
+docs/             design, invariants, failure modes, status; benchmarks/ for the benchmark's raw results
 ops/              admin scripts for tenants and API keys; Prometheus config and alert rules; the Grafana dashboard
+load/             the benchmark: the k6 scenarios, bench.sh that runs them all, and BenchmarkTable.java
 ```
 
 ## Limitations and what's next
@@ -279,10 +303,11 @@ ops/              admin scripts for tenants and API keys; Prometheus config and 
   check and the connection (DNS rebinding) isn't stopped; production would send deliveries through an egress proxy.
 - The metrics endpoint is on the app's own port, open to anyone who can reach it. It holds counts, not tenant data;
   a real deployment would serve it on a separate management port that only Prometheus can reach.
-- Still to come in week 6: the k6 benchmark, scaling notes, and the demo clip.
-- Known: under SERIALIZABLE, a small accounts table makes almost every pair of concurrent transfers conflict, because
-  PostgreSQL scans the whole table and locks it for reading. Money stays right, but more requests end in `503`. It is
-  written up in [docs/design.md](docs/design.md), section 7, and gets decided before the benchmark.
+- Still to come in week 6: the benchmark numbers, scaling notes, and the demo clip.
+- Under SERIALIZABLE, a small accounts table makes almost every pair of concurrent transfers conflict, because
+  PostgreSQL scans the whole table and locks it for reading. Money stays right, but more requests end in `503`. Real
+  tables are big enough for the index, so nothing steers the planner; the benchmark uses 1,000 accounts for that
+  reason ([docs/design.md](docs/design.md), section 7).
 
 ## Stack
 

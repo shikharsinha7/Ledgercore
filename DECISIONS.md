@@ -220,9 +220,13 @@ conflict, and the two levels can't be told apart. A rule that reads rows it does
 summed from today's entries, would allow write skew at REPEATABLE READ: two transfers each pass the limit and
 together break it. SERIALIZABLE catches that. The strategy exists to show the database proving correctness, so it
 should keep doing so when such a rule arrives.
-Open: under SERIALIZABLE, reading two accounts from a small table takes a predicate lock on the whole table (a
-sequential scan; seen in `pg_locks`), which makes most concurrent transfers conflict (design.md, section 7). To
-decide before the week-6 benchmark.
+The open part, settled in W6.2: under SERIALIZABLE, reading two accounts from a small table takes a predicate lock
+on the whole table (a sequential scan; seen in `pg_locks`), which makes most concurrent transfers conflict
+(design.md, section 7). Four sandbox probes (not a benchmark: 30 s, 32 clients, uniform traffic, fresh database):
+200 accounts, 68 posted/s and 1,368 `503`s; 200 accounts with `enable_seqscan = off`, 255/s and 126; 1,000 accounts,
+341/s and 22, with only page and row locks; 1,000 accounts with sequential scans off, 383/s and none. So the
+benchmark uses 1,000 accounts per run, and nothing in the code steers the planner: that would tune the test table,
+not the system. The randomized suite keeps its 200 accounts, so it still runs SERIALIZABLE at its worst.
 Revisit if: write skew were ruled out by design, or the benchmark made SERIALIZABLE's retry rate unacceptable.
 
 ## L-D-18  Holds and reversals always lock their rows, whatever `ledger.strategy` says  (recorded 2026-12-07)
