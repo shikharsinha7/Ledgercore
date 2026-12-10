@@ -126,9 +126,23 @@ public class OutboxPublisher implements AutoCloseable {
         return leader;
     }
 
-    /** Closes the connection, which releases the lock if this instance held it. */
+    /**
+     * Gives up the lock, if this instance holds it, and closes the connection. The unlock is explicit on purpose:
+     * closing a connection only tells PostgreSQL to end the session, and the session, lock included, can outlive the
+     * call by a moment, so another instance trying right then could still find the lock taken (in the sandbox, 85 of
+     * 2,000 tries; one of them failed a CI run). Unlocking first makes the handover immediate. If the unlock fails
+     * (the connection is already broken), closing still releases the lock, only a little later.
+     */
     @Override
     public synchronized void close() {
+        if (leader && connection != null) {
+            try {
+                jdbc().sql("SELECT pg_advisory_unlock(:key)").param("key", LEADER_LOCK).query(Boolean.class).single();
+                connection.commit();
+            } catch (SQLException | RuntimeException unlockFailed) {
+                log.debug("outbox publisher: unlock before close failed; closing the session releases it", unlockFailed);
+            }
+        }
         closeConnection();
     }
 

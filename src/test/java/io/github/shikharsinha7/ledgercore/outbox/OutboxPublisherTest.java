@@ -9,7 +9,10 @@ import io.github.shikharsinha7.ledgercore.posting.TransferService;
 import io.github.shikharsinha7.ledgercore.support.Concurrently;
 import io.github.shikharsinha7.ledgercore.support.LedgerFixtures;
 import io.github.shikharsinha7.ledgercore.support.OwnDatabase;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -173,6 +176,36 @@ class OutboxPublisherTest {
         assertThat(second.events).hasSize(1);
     }
 
+    /**
+     * Closing hands the lock over at once, even if the old session hasn't ended yet. Here the old leader's connection
+     * ignores close(), so its session stays alive: only the explicit unlock in close() can free the lock. Without it,
+     * another instance trying right after a close found the lock still held in 85 of 2,000 sandbox tries, and the test
+     * above once failed on GitHub for that reason.
+     */
+    @Test
+    void closingGivesUpTheLockAtOnceEvenIfTheOldSessionLingers() throws SQLException {
+        postTransfers(1);
+        List<Connection> lingering = new ArrayList<>();
+        OutboxPublisher a = new OutboxPublisher(() -> ignoringClose(db.openAppConnection(), lingering),
+                new RecordingSink(), 100, FIRST_RETRY, Duration.ofSeconds(5));
+        publishers.add(a);
+        OutboxPublisher b = publisher(new RecordingSink(), 100);
+        try {
+            assertThat(a.publishPending()).isEqualTo(1);
+            assertThat(a.isLeader()).isTrue();
+            postTransfers(1);
+
+            a.close();
+
+            assertThat(b.publishPending()).isEqualTo(1);
+            assertThat(b.isLeader()).isTrue();
+        } finally {
+            for (Connection connection : lingering) {
+                connection.close();
+            }
+        }
+    }
+
     /** The lock lives and dies with the leader's database session, whatever the leader itself believes. */
     @Test
     void whenTheLeadersSessionDiesTheLockGoesWithItAndAnotherInstanceTakesOver() throws InterruptedException {
@@ -276,6 +309,22 @@ class OutboxPublisherTest {
     }
 
     // ----- helpers -----
+
+    /** The real connection, behind a stand-in whose close() does nothing; the real one is kept for closing later. */
+    private static Connection ignoringClose(Connection real, List<Connection> keep) {
+        keep.add(real);
+        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] {Connection.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("close")) {
+                        return null;
+                    }
+                    try {
+                        return method.invoke(real, args);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+    }
 
     private OutboxPublisher publisher(EventSink sink, int batchSize) {
         OutboxPublisher publisher = new OutboxPublisher(db::openAppConnection, sink, batchSize, FIRST_RETRY,
