@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: LedgerCore   Step: W6.2 (benchmark results)   Last updated: 2026-12-09
+Project: LedgerCore   Step: W6.3 (README, DECISIONS, SCALING)   Last updated: 2026-12-09
 
 ## Checkpoint gates
 
@@ -11,7 +11,7 @@ Project: LedgerCore   Step: W6.2 (benchmark results)   Last updated: 2026-12-09
 - [x] Mutation checks: 5 of 5 mutants killed by the suite, each for the predicted reason (`MutantSuiteTest`, green on CI run #16)
 - [x] Crash test (`kill -9`) green (build sandbox, 8 Dec; nightly from now on; my laptop run is due at v1.0)
 - [x] Benchmark table filled with my own laptop runs (date, config): 9 Dec 2026, README "Benchmarks"
-- [ ] README + diagram + failure table + DECISIONS.md + SCALING.md
+- [x] README + diagram + failure table + DECISIONS.md + SCALING.md
 - [ ] 60-second demo clip
 - [ ] I can answer every question in the interview kit without notes
 
@@ -50,7 +50,8 @@ Project: LedgerCore   Step: W6.2 (benchmark results)   Last updated: 2026-12-09
 | W6.1 | `feat(obs): Micrometer metrics, Prometheus scrape config and Grafana dashboard` | done |
 | W6.2a | `perf: k6 scenarios and a one-command benchmark script` | done |
 | W6.2 | `perf: k6 scenarios and benchmark results for uniform and hot-account traffic` | done |
-| W6.3 | `docs: README with diagram, failure table and benchmarks; DECISIONS and SCALING` | next |
+| W6.3a | `fix(outbox): give up the leader lock before closing the connection` (the flaky test's cause) | done |
+| W6.3 | `docs: README with diagram, failure table and benchmarks; DECISIONS and SCALING` | done |
 | W6.4 | `chore: demo clip, repo description and topics; tag v1.0` | |
 
 ## Checks run
@@ -159,14 +160,24 @@ Project: LedgerCore   Step: W6.2 (benchmark results)   Last updated: 2026-12-09
 | 2026-12-09 | GitHub | W6.2a pushed as `4c8bd5f`; `main` compared with the W6.2a snapshot | identical |
 | 2026-12-09 | My laptop | `./load/bench.sh` at `4c8bd5f`, defaults (32 VUs, 60 s runs, a warm-up and 3 measured runs per strategy and shape, 1,000 accounts per run, Kafka on), 14:20 to 15:12 IST (the folder name is UTC: WSL runs on UTC) | done; the table is in the README, everything else in `docs/benchmarks/2026-12-09_0850/`. All 36 runs: 0 wrong outcomes and a clean reconciliation after each; 1,003,552 postings; 570,456 repeated keys answered with the stored answer. Checked in the build sandbox: `environment.txt` names `4c8bd5f` with no uncommitted changes, and `BenchmarkTable.java` rebuilds `results.md` from `results.csv` exactly |
 | 2026-12-09 | Build sandbox | W6.2: `./mvnw verify` in a clean folder with an empty Maven cache | 487 tests green, 1 skipped (`CrashTest`). A first attempt failed 288 tests at once with "Could not find a valid Docker environment": the sandbox's Docker daemon had stopped. Restarted, same commit, green |
+| 2026-12-09 | GitHub Actions | CI run #29 (W6.2a, `4c8bd5f`) | green |
+| 2026-12-09 | GitHub Actions | CI run #30 (W6.2, `e83b125`) | the `test` job failed on its first attempt and passed when the failed jobs were run again: a flaky test. W6.2 changed no Java, and the same commit was green in the build sandbox. Which test: `OutboxPublisherTest.onlyTheInstanceHoldingTheLockPublishesAndAnotherTakesOverWhenItCloses` (`expected: 1 but was: 0`): right after the first publisher closed, the second didn't get the lock (surefire reports from attempt 1) |
+| 2026-12-09 | Build sandbox | W6.3: the cause. `close()` only closed the connection; PostgreSQL ends the session, and frees its advisory lock, a moment later. Reproduced with plain JDBC on PostgreSQL 16: a second session trying right after a close found the lock still held in 85 of 2,000 rounds; with `pg_advisory_unlock` before the close, 0 of 2,000 | fixed in the code: `OutboxPublisher.close()` unlocks first (closing still frees the lock if the unlock can't run). New `OutboxPublisherTest.closingGivesUpTheLockAtOnceEvenIfTheOldSessionLingers` keeps the old session alive, so only the unlock can free the lock; without the unlock it failed 3 runs out of 3, and with the condition inverted too (4 of 4 mutants caught). The test that flaked can no longer race |
+| 2026-12-09 | Build sandbox | W6.3: bytes per posting, after 40 s of uniform load and `VACUUM ANALYZE` (indexes included). Sandbox, but row sizes don't depend on the machine | outbox event about 1,360; idempotency record 770; two entries 520; transaction 160: about 2.8 KB per posting. Used in SCALING.md and DECISIONS L-D-14 |
+| 2026-12-09 | Build sandbox | W6.3: one transfer written with JPA (Hibernate 7.1, PostgreSQL 16, outside this repo), for DECISIONS L-D-1 | unlocked reads; the entry inserts first; then, at commit, `update accounts set balance_minor=?,version=?` with absolute values. Two debits of 60 at the same moment against 70: both committed, the balance ended at 10 while the journal says -50: a lost update |
+| 2026-12-09 | Build sandbox | W6.3a: `./mvnw verify` in a clean folder with an empty Maven cache | 488 tests green, 1 skipped (`CrashTest`): 489 in all, with the new handover test. W6.3 changes no code after it, only docs |
 
 ## This step
 
-Done:      The benchmark, run on my laptop and in the README: on uniform traffic PESSIMISTIC 813 posted/s, OPTIMISTIC
-           728, SERIALIZABLE 664 (medians); on a hot account 393, 230 and 209, with no `503`s for PESSIMISTIC and
-           18% and 21% of requests ending in `503` for the other two. No wrong outcome in any run.
-Next:      W6.3: the README rewritten to plan section 1.5, SCALING.md, and DECISIONS L-D-1, L-D-14 and L-D-15 (which
-           now has its hot-account rows).
+Done:      The README in the plan's order (section 1.5), with a short top, a failure table of the ten cases
+           interviewers ask about, the benchmark, and the decisions that shape the rest. SCALING.md: what it handles
+           today (measured), what breaks first at 10x and 100x. DECISIONS L-D-1 (with a JPA version of one transfer,
+           run), L-D-14 (idempotency retention, with measured row sizes) and L-D-15 (no optimistic fallback, from the
+           benchmark): 25 entries. failure-modes.md: L-F-2 names the crash test, and L-F-20 says plainly it has no load
+           test. A flaky test fixed at its cause: the outbox publisher now gives up its lock before closing, so a
+           standby takes over at once (DECISIONS L-D-9).
+Next:      W6.4 and v1.0: my laptop run (`--profile full`, the crash test, the 60-second clip), the repo's description
+           and topics, the tag.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (hybrid strategy, statement endpoint, PostgreSQL

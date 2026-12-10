@@ -15,8 +15,21 @@ transfer locks two rows in id order, changes balances relative to themselves (`b
 and claims the idempotency key as its first statement. JPA decides when to flush and in what order, and its natural
 update is "set the balance to the value I computed", which is the lost update `NaiveStrategy` demonstrates
 (`NaiveStrategyTest`). With `JdbcClient` the SQL in the code is the SQL that runs.
-Evidence still to collect: the plan asks for one transfer written with JPA, with its generated SQL and flush order
-shown side by side. Not done yet.
+Evidence (W6.3): one transfer written the way JPA invites (find both accounts, change the fields, persist two
+entries, commit), with Hibernate 7.1 on PostgreSQL 16, outside this repo. The SQL it ran, in order:
+
+    select ... from accounts where id=?                      -- no lock
+    select ... from accounts where id=?
+    insert into entries (account_id,amount_minor,balance_after_minor) values (?,?,?)
+    insert into entries (...) values (?,?,?)
+    update accounts set balance_minor=?,version=? where id=?  -- at commit, after the entries: absolute values
+    update accounts set balance_minor=?,version=? where id=?
+
+Then two debits of 60 at the same moment against a balance of 70: both committed. The account ended at 10 while its
+journal says -50, exactly `NaiveStrategy`'s lost update, and the funds check passed twice on a stale read. JPA can be
+made safe (`@Version` turns the second commit into an `OptimisticLockException`; a `PESSIMISTIC_WRITE` lock makes the
+reads `FOR UPDATE`), but each of those has to be known and remembered, and there is still no way to write
+`balance = balance + :delta` through dirty checking, or to choose the order of the updates.
 Revisit if: most of the code became CRUD with no concurrency rules, where JPA saves real work.
 
 ## L-D-2  The idempotency key lives in the same transaction as the money  (recorded 2026-12-07)
@@ -143,6 +156,11 @@ Costs: the lock belongs to one connection, so the publisher keeps a direct conne
 and never behind PgBouncer in transaction pooling, which would hand each transaction a different server connection.
 A leader the network cut off (not crashed) keeps its session until PostgreSQL notices; `idle_session_timeout = 60s`
 on that session bounds the wait.
+A leader that stops on purpose unlocks before it closes (added in W6.3). Closing a connection only asks PostgreSQL to
+end the session, and the lock outlives the call by a moment: in the sandbox, a second session trying right after a
+close found the lock still held in 85 of 2,000 tries, and 0 of 2,000 with the unlock first. One of those moments
+failed a CI run (#30). `OutboxPublisherTest.closingGivesUpTheLockAtOnceEvenIfTheOldSessionLingers` keeps the old
+session alive on purpose, so only the unlock can free the lock.
 Revisit if: one sender couldn't keep up. Then split the work (several locks, each owning a share of the aggregates) or
 read the write-ahead log instead (CDC, SCALING.md).
 
@@ -197,6 +215,37 @@ The zero-sum rule is a deferred constraint trigger that fires at COMMIT. The app
 journal by privileges (`LedgerAppRoleTest`). Lock timeouts, deadlock detection and SSI's predicate locks are all
 PostgreSQL's own. A green test on H2 would prove nothing about any of them.
 Revisit if: never, for this project. The price is Docker on every machine that runs the tests.
+
+## L-D-14  Idempotency records are kept forever, for now  (recorded 2026-12-09)
+
+Question: how long does an idempotency key keep its stored answer?
+Options: A. Forever. B. A window (payment APIs commonly keep keys for a day to a few days), then delete. C. A window,
+by dropping whole monthly partitions.
+Chosen: A for v1.0, with C as the plan once it matters.
+Why: a key that's forgotten too early turns a late retry into a second payment, and a ledger can't tell how late a
+client's retry will be; so the window has to be long, and the cost of keeping keys has to be known. Measured in the
+sandbox (after 40 s of load, `VACUUM ANALYZE`): about 770 bytes per key, indexes included, next to 1,360 for its outbox
+event, 520 for its two entries and 160 for its transaction: about 2.8 KB per posting, so 2.8 GB per million postings.
+Keys are about a quarter of that. At my laptop's pace that would be a lot, but nobody sustains a benchmark's peak.
+When it matters: partition `idempotency_records` by month (the key's primary key then has to include the month, so a
+lookup needs the date the client sent the request, or checks the current and previous partition), and drop
+partitions older than the window. Deleting rows instead would leave the table bloated and need vacuuming.
+Revisit if: the table's size, or the time to claim a key, starts to show in the dashboard; or a client needs a retry
+window longer than the one chosen.
+
+## L-D-15  No optimistic fallback to locks: row locks by default  (recorded 2026-12-09)
+
+Question: under contention, should the OPTIMISTIC strategy fall back to row locks after a few conflicts?
+Options: A. Pure strategies, one per deployment, PESSIMISTIC by default. B. A hybrid: OPTIMISTIC first, then lock the
+rows after K conflicts on the same request.
+Chosen: A for v1.0. The hybrid is the first thing I'd build next, and it stays in the Stretch tier.
+Why, from my laptop's benchmark (9 Dec, `docs/benchmarks/2026-12-09_0850`): on uniform traffic OPTIMISTIC wasn't
+ahead of PESSIMISTIC (728 against 813 postings a second), so its usual argument, "no locks, so faster when conflicts
+are rare", didn't hold here. On a hot account it made about three failed attempts per posting and 18% of its requests
+ended in `503`, while PESSIMISTIC answered every request at 393 a second. A hybrid would fix the `503`s, but on these
+numbers it would mostly turn into PESSIMISTIC with extra steps: the default that wins both rows is simpler to defend.
+Revisit if: a workload with far more reads than writes, or with transactions that hold their rows much longer, where
+optimistic reads pay off; or a measured case where the locks themselves are the bottleneck.
 
 ## L-D-16  OPTIMISTIC keeps its version check, though money doesn't need it  (recorded 2026-12-07)
 

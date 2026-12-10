@@ -5,23 +5,21 @@ concurrently, or interrupted by a crash in the middle of a write.
 
 [![ci](https://github.com/shikharsinha7/ledgercore/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/ledgercore/actions/workflows/ci.yml)
 
-**Status: under construction; the core tier is done (`v0.1-core`).** Transfers work end to end over HTTP: row
-locks, journal entries, an outbox event, idempotency keys with replay, and retries, under three concurrency strategies
-(row locks, version checks, SERIALIZABLE). Randomized concurrent runs, with retries and reused keys mixed in, check
-every invariant and every answer under each strategy, and five deliberately broken strategies each fail them, for the
-reason predicted. Week 4 added holds (authorized, then captured all or in part, voided, or left to expire; capture,
-void and expiry racing for one hold have exactly one winner), reversals (at most one per transaction), and a
-reconciliation job that checks every cached number against the journal and names what disagrees. Week 5: the
-outbox publisher, one running instance at a time (chosen by a PostgreSQL advisory lock), sending every event to Kafka
-and marking it sent only once Kafka has acknowledged it (with Kafka down, events wait in the outbox); and webhooks: a
-consumer that handles each event exactly once however many copies Kafka delivers, and signed deliveries to tenants'
-URLs, retried with growing waits and given up after 10 failures; API keys, stored only as SHA-256 hashes; and a crash
-test that kills the app with `SIGKILL` again and again while transfers run, then finds the ledger exactly right. Week
-6 so far: Prometheus metrics, alert rules and a Grafana dashboard, and the benchmark, run on my laptop. Next: the
-scaling notes and the demo.
-[docs/STATUS.md](docs/STATUS.md) says where it is. The design is in
-[docs/design.md](docs/design.md), and what it guarantees, with the test that checks each guarantee, is in
-[docs/invariants.md](docs/invariants.md) and [docs/failure-modes.md](docs/failure-modes.md).
+- **Transfers, holds and reversals over HTTP**, double-entry, each one safe to retry: an `Idempotency-Key` that the
+  database enforces gives every request at most one effect and always the same answer.
+- **Three concurrency strategies**, row locks, version checks and SERIALIZABLE, behind one interface, held to the same
+  tests, and [benchmarked](#benchmarks) against each other.
+- **Tested by trying to break it:** randomized concurrent runs that check every invariant and every answer; five
+  deliberately broken strategies the tests must catch; a crash test that kills the app with `SIGKILL` again and again
+  while transfers run, then finds the ledger exactly right.
+- **Events through a transactional outbox** to Kafka, then signed webhooks, each event applied once however many
+  copies arrive.
+- **Watched:** Prometheus metrics, alert rules and a Grafana dashboard, and a reconciliation job that checks every
+  cached number against the journal.
+
+On my laptop, row locks posted about 810 transfers a second on uniform traffic (p99 93 ms), and the benchmark's
+36 runs made over a million postings with no wrong answer ([Benchmarks](#benchmarks)). Java 25, Spring Boot 4, plain
+JDBC, PostgreSQL 16, Kafka. Where it is now: [docs/STATUS.md](docs/STATUS.md).
 
 ## Demo
 
@@ -89,6 +87,8 @@ The full list is at the end of
 
 ## Run it
 
+### Start it
+
 Needs Docker.
 
 ```
@@ -105,25 +105,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-s
   --topic ledger.events --from-beginning --formatter-property print.key=true
 ```
 
-## Watch it: metrics, alerts, dashboard
-
-```
-docker compose --profile full up -d --build   # PostgreSQL, the app, Kafka, Prometheus and Grafana
-```
-
-- **Grafana** at http://localhost:3000 opens on the LedgerCore dashboard (no sign-in needed to look; `admin`/`admin`
-  to edit). The top row is what must stay at zero: CHECK violations, deadlocks, reconciliation findings, how long the
-  oldest event has waited to be published, dead webhook deliveries. Below it: requests by outcome, latency, retries by
-  reason, idempotency, the outbox backlog, reconciliation, the connection pool.
-- **Prometheus** at http://localhost:9090, with the alert rules at http://localhost:9090/alerts
-  ([ops/prometheus/alerts.yml](ops/prometheus/alerts.yml); there's no Alertmanager, so that page is where a firing
-  alert shows). `docker compose stop kafka` while transfers run, and a minute later `LedgerOutboxStuck` fires; start
-  Kafka again and the backlog drains.
-- **The raw metrics** at http://localhost:8080/actuator/prometheus. Every LedgerCore metric is defined in one class,
-  [`LedgerMetrics`](src/main/java/io/github/shikharsinha7/ledgercore/config/LedgerMetrics.java), and
-  [docs/failure-modes.md](docs/failure-modes.md) says which one shows each failure.
-
-## Try it
+### Try it by hand
 
 Every `/v1` request carries a tenant's API key (`Authorization: Bearer lc_...`). Tenants and keys are made by an
 admin script that runs as the database owner, never through the API. It creates the tenant, its funding account (money
@@ -174,7 +156,25 @@ curl -X POST localhost:8080/v1/webhook-endpoints -H "$AUTH" -H 'Content-Type: ap
 curl localhost:8080/v1/webhook-deliveries -H "$AUTH"
 ```
 
-## Run the tests
+### Watch it: metrics, alerts, dashboard
+
+```
+docker compose --profile full up -d --build   # PostgreSQL, the app, Kafka, Prometheus and Grafana
+```
+
+- **Grafana** at http://localhost:3000 opens on the LedgerCore dashboard (no sign-in needed to look; `admin`/`admin`
+  to edit). The top row is what must stay at zero: CHECK violations, deadlocks, reconciliation findings, how long the
+  oldest event has waited to be published, dead webhook deliveries. Below it: requests by outcome, latency, retries by
+  reason, idempotency, the outbox backlog, reconciliation, the connection pool.
+- **Prometheus** at http://localhost:9090, with the alert rules at http://localhost:9090/alerts
+  ([ops/prometheus/alerts.yml](ops/prometheus/alerts.yml); there's no Alertmanager, so that page is where a firing
+  alert shows). `docker compose stop kafka` while transfers run, and a minute later `LedgerOutboxStuck` fires; start
+  Kafka again and the backlog drains.
+- **The raw metrics** at http://localhost:8080/actuator/prometheus. Every LedgerCore metric is defined in one class,
+  [`LedgerMetrics`](src/main/java/io/github/shikharsinha7/ledgercore/config/LedgerMetrics.java), and
+  [docs/failure-modes.md](docs/failure-modes.md) says which one shows each failure.
+
+### Run the tests
 
 Needs JDK 25 and a running Docker daemon: the tests start a real PostgreSQL 16 and a Kafka broker with
 Testcontainers.
@@ -192,6 +192,8 @@ will differ), or to make a run bigger:
 
 A nightly workflow runs it at 200,000 requests per run.
 
+### Break it: the crash test
+
 The crash test kills the app with `SIGKILL` while transfers run, then checks the ledger (it's skipped in a normal
 build). Against a running stack:
 
@@ -200,11 +202,29 @@ docker compose --profile events up -d --build
 ./mvnw test -Dtest=CrashTest -Dchaos=true
 ```
 
+### Measure it: the benchmark
+
+```
+./load/bench.sh      # about an hour; see Benchmarks
+```
+
 ## Failure modes
 
-What can go wrong, what LedgerCore does about it, and the test for each: [docs/failure-modes.md](docs/failure-modes.md).
-The tests include the cases interviewers ask about: sixteen copies of one request at once, transfers in both
-directions between two accounts, fifty debits against one balance, and a freeze landing in the middle of a transfer.
+Every row is a test. All 25, with what the system does and how each is noticed in production, are in
+[docs/failure-modes.md](docs/failure-modes.md); these are the ones interviewers ask about.
+
+| What goes wrong | What happens | The test |
+|---|---|---|
+| The client times out and retries, not knowing whether it worked | A replay if it had committed, a fresh run if not; never twice | `CrashTest` |
+| Sixteen copies of one request arrive at once | One runs; the others wait on the key and replay its answer | `ConcurrencyTest.sixteenCopiesOfOneRequestPostOnceAndAllReplayTheSameAnswer` |
+| The same key comes back with a different request | `422 IDEMPOTENCY_KEY_REUSED`; nothing runs | `IdempotencyTest.sameKeyWithADifferentRequestIsRefusedAndNothingRuns` |
+| A→B and B→A at the same moment | No deadlock: accounts are always locked lowest id first | `ConcurrencyTest.transfersBothWaysBetweenTwoAccountsNeverDeadlock` |
+| Fifty debits race for one balance | Exactly the ones the money covers succeed; the overdraft CHECK never has to fire | `ConcurrencyTest.fiftyDebitsAgainstOneBalanceExactlyTenSucceed` |
+| The app is killed with `SIGKILL` mid-write | PostgreSQL rolls back what didn't commit; the retry replays what did | `CrashTest` |
+| Capture, void and expiry race for one hold | Exactly one wins, every time | `HoldRaceTest.captureVoidAndExpiryRacingForOneHoldHaveExactlyOneWinnerEveryRound` |
+| Kafka is down | Transfers carry on; events wait in the outbox and arrive exactly once when it's back | `KafkaOutageTest.eventsPostedWhileKafkaIsDownReachTheTopicAndTheConsumerExactlyOnceOnceItIsBack` |
+| A read-modify-write in Java (the classic wallet bug) | Lost updates: money appears or vanishes, every request still gets `201` | `NaiveStrategyTest.naiveLosesUpdatesAndReconciliationSeesItThoughEveryRequestGot201` (a strategy that exists only to fail) |
+| A cached balance disagrees with the journal | Reconciliation names the account and both values; an alert fires | `ReconciliationJobTest.aBalanceChangedByHandIsReportedWithItsAccountAndBothValues` |
 
 ## Benchmarks
 
@@ -260,11 +280,22 @@ scan, which under SERIALIZABLE locks the whole table for reading and makes most 
 (DECISIONS L-D-17 has the numbers). `duplicates.js` checks that a key sent three times under load gets the same answer
 each time; it isn't a row of this table.
 
-## Design decisions
+## Design decisions and scaling
 
-Why plain JDBC and not JPA, why the idempotency key lives in the same transaction as the money, why locks go in id
-order, and the rest: [DECISIONS.md](DECISIONS.md). The design itself is in [docs/design.md](docs/design.md). Scaling
-notes (what breaks first at 10x and 100x) come in week 6.
+The ones that shape everything else, from [DECISIONS.md](DECISIONS.md) (25 entries, each with the evidence behind it):
+
+- **The idempotency key is claimed in the same transaction as the money** (L-D-2), so a crash leaves both or neither.
+  A separate "in progress" record would only be needed if the side effect lived outside the database.
+- **Accounts are locked in ascending id order** (L-D-4). The test that locks in request order instead produced
+  hundreds of deadlocks; this order produced none.
+- **Business refusals are stored and replayed; transient failures are not** (L-D-7). The same key always gets the same
+  answer, and a `503` leaves the key free for a real retry.
+- **Plain JDBC, not JPA** (L-D-1): the SQL, its locks and its order are the point of the project, so none of it is
+  hidden.
+- **Row locks by default** (L-D-15): the benchmark's hot account is why.
+
+What breaks first at 10x and 100x, and what I'd change: [SCALING.md](SCALING.md). The full design:
+[docs/design.md](docs/design.md).
 
 ## API
 
@@ -318,16 +349,19 @@ load/             the benchmark: the k6 scenarios, bench.sh that runs them all, 
 
 ## Limitations and what's next
 
-- Webhook endpoints can't be listed, changed, rotated or deleted through the API in v1. URLs are checked against
-  internal addresses at registration and before each attempt, but a name that changes what it resolves to between the
-  check and the connection (DNS rebinding) isn't stopped; production would send deliveries through an egress proxy.
-- The metrics endpoint is on the app's own port, open to anyone who can reach it. It holds counts, not tenant data;
-  a real deployment would serve it on a separate management port that only Prometheus can reach.
-- Still to come in week 6: scaling notes and the demo clip.
-- Under SERIALIZABLE, a small accounts table makes almost every pair of concurrent transfers conflict, because
-  PostgreSQL scans the whole table and locks it for reading. Money stays right, but more requests end in `503`. Real
-  tables are big enough for the index, so nothing steers the planner; the benchmark uses 1,000 accounts for that
-  reason ([docs/design.md](docs/design.md), section 7).
+- One PostgreSQL, one currency per transfer, no sharding: [SCALING.md](SCALING.md) says where each limit is and what
+  would replace it.
+- A hot account caps throughput whatever the strategy: about 390 transfers a second with row locks on my laptop. Real
+  systems split such accounts into sub-accounts; that isn't built.
+- The optimistic strategy doesn't fall back to locking after repeated conflicts. That hybrid is the clear next step
+  for hot rows (L-D-15).
+- Webhook endpoints can't be listed, changed, rotated or deleted through the API. URLs are checked against internal
+  addresses at registration and before each attempt, but a name that changes what it resolves to between the check
+  and the connection (DNS rebinding) isn't stopped; production would send deliveries through an egress proxy.
+- The metrics endpoint is on the app's own port, open to anyone who can reach it. It holds counts, not tenant data; a
+  real deployment would serve it on a separate management port that only Prometheus can reach.
+- Not tested: PostgreSQL itself killed mid-load, and a storm of simultaneous copies of one request filling the
+  connection pool ([docs/failure-modes.md](docs/failure-modes.md), L-F-7 and L-F-20).
 
 ## Stack
 
